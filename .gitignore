@@ -1,0 +1,30 @@
+# Python & Virtual Environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Environment variables (secrets)
+.env
+
+# Local Models (large binary weights like .gguf)
+model/*.gguf
+model/*.bin
+model/*.safetensors
+
+# Local Data & Logs
+data/
+logs/
+*.log
+
+# Private AI Agent Skills & Notes
+skills/
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
