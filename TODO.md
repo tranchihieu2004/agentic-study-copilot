@@ -10,77 +10,73 @@
   - `n_ctx=4096`, `n_threads=4`, `temperature=0.1`
   - **Benchmark thực tế:** `3.04 tokens/s` | RAM tiến trình: `~6.3 GB` (loaded) → `~7.5 GB` (generating)
 - **Database:** PostgreSQL 16.16 + `pgvector 1.0.0` chạy trong Docker container `cs-study-postgres` (port `5432`, volume `cs-study-postgres-data`, DB `cs_study_copilot`)
-- **Embedding & OCR (sẽ dùng ở Phase 2):** `intfloat/multilingual-e5-small` (384 dims, max 512 tokens) + `PaddleOCR`
+- **Embedding & OCR:** `intfloat/multilingual-e5-small` (384 dims, max 512 tokens) + `PaddleOCR` (`lang="vi"`)
 
 ---
 
-## Phase 1: Nền tảng Core, Database & LLM Runtime — [DONE]
+## Phase 1: Nền tảng Core, Database & LLM Runtime — [DONE — 21/12/2026 00:16]
 
-- [x] **Cấu trúc thư mục & Dependencies:**
-  - `requirements.txt`, `.env.example`, `.env`
-  - Khung thư mục: `app/core/`, `app/database/` (`models/`, `repositories/`, `migrations/`), `app/llm/`, `app/ingestion/`, `app/retrieval/`, `app/nodes/`, `scripts/`
-- [x] **Core Config & Database Connection:**
-  - `app/core/config.py`: `Settings` + `get_settings()` (đọc `.env`, cấu hình `llama.cpp` và `PostgreSQL`)
-  - `app/database/connection.py`: `engine` (SQLAlchemy + `psycopg3`) + `verify_postgres_and_pgvector()`
-  - `app/database/session.py`: `Base`, `SessionLocal`, `get_db_session()` (tự động commit/rollback)
-- [x] **LLM Runtime & Structured Output:**
-  - `app/llm/model.py`: `get_llm()` trả về instance `ChatLlamaCpp` cached
-  - `app/llm/prompts.py`: Prompt tối giản cho `Router`, `Grader`, `Rewrite`, `Graph Extractor`, `Generator`, `Summarizer`, `Quiz`, `OCR Description`
-  - `app/llm/structured_output.py`: `invoke_structured()` bọc `with_structured_output()` kèm retry và JSON-extraction fallback
-- [x] **Kiểm thử & Benchmark:**
-  - `scripts/benchmark_llm.py`: Đo `tokens/s` và RAM của `Qwen2.5-7B-Instruct-Q4_K_M.gguf` (**PASSED**: `3.04 tokens/s`)
-  - `scripts/test_phase1.py`: Kiểm tra PostgreSQL + `pgvector` + Qwen structured output (**PASSED**)
-- [x] **Database Models, Alembic & Repositories (Đã chuẩn hóa ràng buộc & HNSW):**
-  - `app/database/models/document.py`: `Course`, `Document` (`uq_document_course_hash`), `DocumentPage` (`uq_document_page_number`), `Chunk` (`uq_chunk_doc_idx`, `ck_chunk_content_type`, HNSW index `ix_chunks_embedding_hnsw`, `parent_chunk_id`, `section_path`, `content_type`, `token_count`), `IngestionMetadata` (`ck_ingestion_status`, `error_message`)
-  - `app/database/models/graph.py`: `GraphNode` (`uq_graph_node_type_name`), `GraphEdge` (`uq_graph_edge_source`, `ck_edge_confidence_range`, relationships `source_node`/`target_node`)
-  - `app/database/models/conversation.py`: `Conversation` (`thread_id` liên kết LangGraph Checkpointer), `Message` (`ck_message_role`)
-  - `app/database/migrations/`: `07062b723688_initial_schema.py` (đã thêm `CREATE EXTENSION IF NOT EXISTS vector;`) + migration tiếp theo cho constraints/HNSW/chunking fields
-  - `app/database/repositories/`: `course_repo.py`, `document_repo.py` (`error_message`), `chunk_repo.py` (`create_chunk`, `get_parent_chunk`, `search_similar` lọc `content_types`/`page_number`), `graph_repo.py` (`get_edges_for_document` eager load)
-  - `scripts/test_db_schema.py`: Kiểm thử toàn bộ `IntegrityError` constraints, `ix_chunks_embedding_hnsw`, `parent_chunk_id` và `pgvector` search
+- [x] **Cấu trúc thư mục & Dependencies:** `requirements.txt`, `.env.example`, `.env`, `.gitignore` *(20/12/2026 23:18)*
+- [x] **Core Config & Database Connection:** `app/core/config.py`, `app/database/connection.py`, `app/database/session.py` *(20/12/2026 23:18)*
+- [x] **LLM Runtime & Structured Output:** `app/llm/model.py`, `app/llm/prompts.py`, `app/llm/structured_output.py` *(20/12/2026 23:25 — chuyển sang `llama.cpp`)*
+- [x] **Database Models, Alembic & Repositories:** *(21/12/2026 00:16)*
+  - `app/database/models/` (`document.py`, `graph.py`, `conversation.py`) với `uq_document_course_hash`, `uq_document_page_number`, `uq_chunk_doc_idx`, `ix_chunks_embedding_hnsw`, `parent_chunk_id`, `section_path`, `content_type`, `token_count`, `CheckConstraint`s, `Conversation.thread_id`
+  - `app/database/migrations/versions/`: `07062b723688_initial_schema.py`, `98c6c5305d46_add_constraints_hnsw_and_chunking_fields.py`, `a1b2c3d4e5f6_add_check_constraints.py`
+  - `app/database/repositories/`: `course_repo.py`, `document_repo.py`, `chunk_repo.py`, `graph_repo.py`
+- [x] **Kiểm thử Phase 1:** `scripts/benchmark_llm.py`, `scripts/test_phase1.py`, `scripts/test_db_schema.py` *(21/12/2026 00:16)*
 
 ---
 
-## Phase 2: Hybrid Local Ingestion & Chunking Nâng Cao — [TODO]
+## Phase 2: Hybrid Local Ingestion & Vector RAG — [DONE — 23/12/2026 19:18]
 
-- [ ] **Manifest & Hashing:** `hash_store.py`, `manifest.py` (SHA-256 + version pipeline check để skip nếu không đổi)
-- [ ] **Parsers & Vision/OCR:** `parser.py` (`PyMuPDF4LLM`, `python-docx`, `python-pptx`), `vision_processor.py`, `ocr_processor.py` (Image Filter → `PaddleOCR` cache theo hash ảnh → `Qwen2.5-7B` mô tả text → lưu ảnh gốc + metadata)
-- [ ] **Chunking Nâng Cao (`app/ingestion/chunker.py`) — Đặc tả bắt buộc:**
-  - Heading-Aware Splitting (`#`, `##`, `###`) → lưu `section_path` + Contextual Header Injection `[Môn: {course} | Mục: {section_path}]` khi embed
-  - Sliding Window Overlap: `chunk_size` ~350–450 tokens (≤ 512 token của `multilingual-e5-small`), `overlap` = 60–80 tokens (~15–20%), ưu tiên ranh giới `\n\n` → `\n` → `. `
-  - Atomic Blocks: giữ nguyên `code`, `table`, `diagram_ocr`; nếu bảng > 450 tokens phải lặp lại header bảng ở đầu chunk tiếp theo
-  - Hỗ trợ Parent-Child (`parent_chunk_id`)
-  - E5 Prefix Convention: `"passage: "` cho chunk, `"query: "` cho câu hỏi
-- [ ] **Builders:** `vector_builder.py` (`intfloat/multilingual-e5-small` → `pgvector`), `graph_builder.py` (`graph_nodes` & `graph_edges` có `evidence`, `confidence`, `source_document_id`, `source_page`)
-- [ ] **Kiểm thử Phase 2:** Script test Ingestion + Incremental Skip
+- [x] **Cấu hình & Repositories mở rộng:** *(23/12/2026 19:14)*
+  - `app/core/config.py` & `.env.example`: đường dẫn `data/raw`, `data/parsed_md`, `data/extracted_images`, `data/ocr_cache`, `ocr_lang="vi"`, `enable_ocr_llm_description=True`, `parser_version`, `chunking_version`, `chunk_size_tokens=400`, `chunk_overlap_tokens=70`
+  - `document_repo.py` (`get_by_file_path`, `delete_document_contents`, `get_pages_for_document`) & `chunk_repo.py` (`search_similar_with_scores`, `get_chunks_for_document`)
+- [x] **Manifest & Hashing:** `app/ingestion/hash_store.py` (`compute_file_sha256`, `compute_bytes_sha256`, `ImageCacheStore`), `app/ingestion/manifest.py` (`evaluate_ingestion_action`: `skip` / `ingest_new` / `reprocess_all` / `rebuild_vectors`) *(23/12/2026 19:15)*
+- [x] **Parsers & Vision/OCR:** *(23/12/2026 19:15)*
+  - `app/ingestion/parser.py`: Parse `.pdf` (`pymupdf` + `pymupdf4llm`), `.docx` (`python-docx`), `.pptx` (`python-pptx`), `.md` sang Markdown từng trang + xuất `data/parsed_md/`
+  - `app/ingestion/vision_processor.py`: Lọc icon/logo nhỏ, tỷ lệ dị biệt, ảnh đơn sắc, ảnh trùng SHA-256; lưu ảnh gốc tại `data/extracted_images/`
+  - `app/ingestion/ocr_processor.py`: `PaddleOCR` lazy singleton (cache theo SHA-256 ảnh) + `Qwen2.5-7B` tạo mô tả text (`<!-- DIAGRAM_OCR_START -->`)
+- [x] **Chunking Nâng Cao (`app/ingestion/chunker.py`):** *(23/12/2026 19:16)*
+  - Chia phân cấp theo đề mục Markdown (`#` → `##` → `###` → fallback Sliding Window `400` tokens, overlap `70` tokens)
+  - Giữ nguyên khối `code`, `table` (lặp lại header khi bảng quá dài), `diagram_ocr`
+  - Hỗ trợ Parent-Child (`parent_chunk_id`) + Contextual Header Injection + E5 prefix (`"passage: "` / `"query: "`)
+- [x] **Vector Builder, Pipeline & Retrieval:** *(23/12/2026 19:17)*
+  - `app/ingestion/vector_builder.py` (`LocalEmbedder` dùng `intfloat/multilingual-e5-small` CPU)
+  - `app/ingestion/pipeline.py` (`ingest_file` transaction + rollback + ghi lỗi `IngestionMetadata`)
+  - `app/retrieval/vector_retriever.py` (`VectorRetriever` thuần logic + mở rộng parent chunk) & `app/retrieval/rag_qa.py` (`answer_with_vector_rag` kèm citation)
+- [x] **Kiểm thử Phase 2:** *(23/12/2026 19:18 — bổ sung `tools.py` lúc 19:30)*
+  - `scripts/tools.py`: CLI + Interactive menu kiểm thử Phase 1 & 2 theo file cụ thể (`check`, `ingest`, `ask`, `inspect`)
+  - `scripts/test_chunker.py` (**PASSED** trên CPU)
+  - `scripts/test_ingestion.py` (chạy kiểm tra ingestion + incremental skip trên PostgreSQL)
+  - `scripts/test_vector_rag.py` (chạy kiểm tra pgvector HNSW + Qwen2.5-7B citation)
 
 ---
 
-## Phase 3: Retrieval & LangGraph Workflow — [TODO]
+## Phase 3: Knowledge Graph & LangGraph Workflow — [TODO]
 
-- [ ] `app/retrieval/`: `vector_retriever.py` (`pgvector` + HNSW), `graph_retriever.py` (PostgreSQL + `NetworkX`), `hybrid_retriever.py`
+- [ ] `app/ingestion/graph_builder.py`: Trích xuất `graph_nodes` & `graph_edges` (Pydantic phẳng, `evidence`, `confidence`, `source_document_id`, `source_page`)
+- [ ] `app/retrieval/`: `graph_retriever.py` (PostgreSQL + `NetworkX`), `hybrid_retriever.py` (Context Fusion + khử trùng lặp)
 - [ ] `app/nodes/`: `router.py`, `retriever.py`, `grader.py`, `rewrite.py` (`retry_count <= 2`), `generator.py` (bắt buộc citation `[file_name, page/slide]`)
-- [ ] LangGraph workflow + **PostgreSQL Checkpointer** (`langgraph-checkpoint-postgres`, đồng bộ `Conversation.thread_id`)
-- [ ] Script kiểm thử End-to-End Querying
+- [ ] LangGraph `StateGraph` + **PostgreSQL Checkpointer** (`langgraph-checkpoint-postgres`, đồng bộ `Conversation.thread_id`)
+- [ ] Script kiểm thử End-to-End Hybrid GraphRAG
 
 ---
 
 ## Lệnh hay dùng
 
 ```powershell
-# Kích hoạt môi trường ảo
+# Kích hoạt môi trường ảo & bật PostgreSQL Docker
 .venv\Scripts\Activate.ps1
-
-# Bật PostgreSQL Docker (nếu đã tắt)
 docker start cs-study-postgres
 
-# Tạo và áp dụng Alembic migration
-alembic revision --autogenerate -m "add_constraints_hnsw_and_chunking_fields"
-alembic upgrade head
+# Kiểm thử Phase 2
+python -m scripts.test_chunker
+python -m scripts.test_ingestion
+python -m scripts.test_vector_rag
 
-# Chạy kiểm thử DB schema, constraints & HNSW
+# Kiểm thử DB & LLM Phase 1
 python -m scripts.test_db_schema
-
-# Chạy benchmark LLM / kiểm thử Phase 1
 python -m scripts.benchmark_llm
 python -m scripts.test_phase1
 ```

@@ -1,7 +1,7 @@
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from app.database.models.document import Document, DocumentPage, IngestionMetadata
+from app.database.models.document import Chunk, Document, DocumentPage, IngestionMetadata
 
 
 class DocumentRepository:
@@ -19,6 +19,18 @@ class DocumentRepository:
             Document.file_hash == file_hash,
         )
         return self.session.scalar(stmt)
+
+    def get_by_file_path(self, course_id: int, file_path: str) -> Document | None:
+        stmt = select(Document).where(
+            Document.course_id == course_id,
+            Document.file_path == file_path,
+        )
+        return self.session.scalar(stmt)
+
+    def get_ingestion_metadata(self, document_id: int) -> IngestionMetadata | None:
+        return self.session.scalar(
+            select(IngestionMetadata).where(IngestionMetadata.document_id == document_id)
+        )
 
     def create_document(
         self,
@@ -39,6 +51,12 @@ class DocumentRepository:
         self.session.flush()
         return doc
 
+    def delete_document_contents(self, document_id: int) -> None:
+        """Delete existing pages and chunks before re-ingesting a document."""
+        self.session.execute(delete(Chunk).where(Chunk.document_id == document_id))
+        self.session.execute(delete(DocumentPage).where(DocumentPage.document_id == document_id))
+        self.session.flush()
+
     def add_page(
         self,
         document_id: int,
@@ -56,6 +74,14 @@ class DocumentRepository:
         self.session.flush()
         return page
 
+    def get_pages_for_document(self, document_id: int) -> list[DocumentPage]:
+        stmt = (
+            select(DocumentPage)
+            .where(DocumentPage.document_id == document_id)
+            .order_by(DocumentPage.page_number)
+        )
+        return list(self.session.scalars(stmt).all())
+
     def upsert_ingestion_metadata(
         self,
         document_id: int,
@@ -69,9 +95,7 @@ class DocumentRepository:
         chunks_count: int,
         error_message: str | None = None,
     ) -> IngestionMetadata:
-        meta = self.session.scalar(
-            select(IngestionMetadata).where(IngestionMetadata.document_id == document_id)
-        )
+        meta = self.get_ingestion_metadata(document_id)
         if meta is None:
             meta = IngestionMetadata(
                 document_id=document_id,

@@ -21,6 +21,20 @@ class Settings(BaseSettings):
     # Local Embedding & OCR
     embedding_model: str = "intfloat/multilingual-e5-small"
     embedding_dim: int = 384
+    ocr_lang: str = "vi"
+    enable_ocr_llm_description: bool = True
+
+    # Local Data & Ingestion Directories
+    data_raw_dir: str = "data/raw"
+    data_parsed_dir: str = "data/parsed_md"
+    data_images_dir: str = "data/extracted_images"
+    ocr_cache_dir: str = "data/ocr_cache"
+
+    # Ingestion Pipeline Versions & Chunking
+    parser_version: str = "1.0"
+    chunking_version: str = "1.0"
+    chunk_size_tokens: int = 400
+    chunk_overlap_tokens: int = 70
 
     # PostgreSQL + pgvector (Source of Truth)
     postgres_host: str = "localhost"

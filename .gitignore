@@ -11,9 +11,7 @@ __pycache__/
 .env
 
 # Local Models (large binary weights like .gguf)
-model/*.gguf
-model/*.bin
-model/*.safetensors
+model/
 
 # Local Data & Logs
 data/
