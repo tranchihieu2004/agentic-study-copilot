@@ -48,10 +48,25 @@ class ChunkRepository:
         self.session.flush()
         return chunks
 
+    def get_by_id(self, chunk_id: int) -> Chunk | None:
+        return self.session.get(Chunk, chunk_id)
+
     def get_parent_chunk(self, chunk: Chunk) -> Chunk | None:
         if chunk.parent_chunk_id is None:
             return None
         return self.session.get(Chunk, chunk.parent_chunk_id)
+
+    def get_sibling_chunks(self, chunk: Chunk, window: int = 1) -> list[Chunk]:
+        """Chunks next to `chunk` under the same parent section, closest first."""
+        if chunk.parent_chunk_id is None:
+            return []
+        stmt = select(Chunk).where(
+            Chunk.parent_chunk_id == chunk.parent_chunk_id,
+            Chunk.id != chunk.id,
+            Chunk.chunk_index.between(chunk.chunk_index - window, chunk.chunk_index + window),
+        )
+        siblings = self.session.scalars(stmt).all()
+        return sorted(siblings, key=lambda c: (abs(c.chunk_index - chunk.chunk_index), c.chunk_index))
 
     def get_chunks_for_document(self, document_id: int) -> list[Chunk]:
         stmt = (

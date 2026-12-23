@@ -50,6 +50,7 @@ Dijkstra's algorithm finds the shortest paths from a source vertex to all vertic
         file_path=sample_file,
         course_code="CS101",
         course_name="Algorithms & Data Structures",
+        force=True,  # keeps the script rerunnable once the sample is already ingested
     )
     print(f"      Result 1: status={res1.status}, doc_id={res1.document_id}, chunks={res1.chunks_count}")
     assert res1.status == "completed" and res1.chunks_count > 0

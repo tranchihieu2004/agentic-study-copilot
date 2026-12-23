@@ -28,7 +28,7 @@ def main() -> None:
 
     print("[3/3] Testing Qwen2.5-7B structured output (Router)...")
     llm = get_llm(temperature=0.0)
-    prompt = ROUTER_PROMPT.format(
+    prompt = ROUTER_PROMPT.format_messages(
         query="Compare Dijkstra and Bellman-Ford algorithms for shortest path."
     )
     decision = invoke_structured(llm, RouteDecision, prompt)

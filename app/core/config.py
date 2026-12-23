@@ -17,12 +17,18 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.1
     llm_num_ctx: int = 4096
     llm_n_threads: int = 4
+    llm_max_tokens: int = 512  # QA and OCR description answers
+    llm_structured_max_tokens: int = 256  # keeps a malformed-JSON attempt cheap on CPU
+
+    # RAG prompt budget, measured on the rendered chat prompt
+    rag_prompt_token_budget: int = 2500
+    rag_chunk_token_cap: int = 700  # largest parent section expanded in place of its child
 
     # Local Embedding & OCR
     embedding_model: str = "intfloat/multilingual-e5-small"
     embedding_dim: int = 384
     ocr_lang: str = "vi"
-    enable_ocr_llm_description: bool = True
+    enable_ocr_llm_description: bool = False
 
     # Local Data & Ingestion Directories
     data_raw_dir: str = "data/raw"
@@ -31,7 +37,7 @@ class Settings(BaseSettings):
     ocr_cache_dir: str = "data/ocr_cache"
 
     # Ingestion Pipeline Versions & Chunking
-    parser_version: str = "1.0"
+    parser_version: str = "1.1"
     chunking_version: str = "1.0"
     chunk_size_tokens: int = 400
     chunk_overlap_tokens: int = 70

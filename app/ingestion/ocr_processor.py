@@ -1,13 +1,14 @@
 from functools import lru_cache
 from typing import Any
 
+from langchain_core.output_parsers import StrOutputParser
 from paddleocr import PaddleOCR
 
 from app.core.config import get_settings
 from app.ingestion.hash_store import ImageCacheStore
 from app.ingestion.vision_processor import SavedImage
 from app.llm.model import get_llm
-from app.llm.prompts import OCR_DESCRIPTION_PROMPT
+from app.llm.prompts import OCR_DESCRIPTION_PROMPT, ocr_language_directive
 
 
 @lru_cache
@@ -60,9 +61,11 @@ def _extract_ocr_text(ocr_result: list[Any]) -> str:
 def process_images_with_ocr(
     images: list[SavedImage],
     cache_store: ImageCacheStore | None = None,
+    describe_images: bool | None = None,
 ) -> dict[int, list[str]]:
-    """Run cached PaddleOCR + optional Qwen2.5-7B text normalization, grouped by page_number."""
+    """Run cached PaddleOCR + opt-in Qwen2.5-7B description, grouped by page_number."""
     settings = get_settings()
+    describe = settings.enable_ocr_llm_description if describe_images is None else describe_images
     store = cache_store or ImageCacheStore(settings.ocr_cache_dir)
     blocks_by_page: dict[int, list[str]] = {}
 
@@ -75,16 +78,20 @@ def process_images_with_ocr(
             ocr_engine = _get_paddle_ocr(settings.ocr_lang)
             raw_res = ocr_engine.predict(img.saved_path)
             ocr_text = _extract_ocr_text(raw_res)
-
             description = ""
-            if len(ocr_text) >= 15 and settings.enable_ocr_llm_description:
-                llm = get_llm(temperature=0.1)
-                prompt = OCR_DESCRIPTION_PROMPT.format(ocr_text=ocr_text[:2000])
-                resp = llm.invoke(prompt)
-                description = (
-                    resp.content if isinstance(resp.content, str) else str(resp.content)
-                ).strip()
 
+        # Also fills in descriptions for images cached by an earlier OCR-only run
+        needs_description = describe and not description and len(ocr_text) >= 15
+        if needs_description:
+            chain = OCR_DESCRIPTION_PROMPT | get_llm(temperature=0.1) | StrOutputParser()
+            description = chain.invoke(
+                {
+                    "ocr_text": ocr_text[:2000],
+                    "language_directive": ocr_language_directive(ocr_text),
+                }
+            ).strip()
+
+        if cached is None or needs_description:
             store.set(
                 img.image_hash,
                 {

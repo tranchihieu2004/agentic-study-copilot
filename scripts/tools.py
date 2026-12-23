@@ -1,7 +1,6 @@
 """CLI & interactive tool to test Phase 1 (DB + LLM) and Phase 2 (File Ingestion + Vector RAG)."""
 
 import argparse
-import os
 import sys
 import time
 from pathlib import Path
@@ -24,6 +23,7 @@ from app.ingestion.pipeline import ingest_file
 from app.llm.model import get_llm
 from app.llm.prompts import ROUTER_PROMPT
 from app.llm.structured_output import invoke_structured
+from app.retrieval.citations import source_label
 from app.retrieval.rag_qa import answer_with_vector_rag
 from app.retrieval.vector_retriever import VectorRetriever
 
@@ -47,7 +47,7 @@ def cmd_check() -> None:
     res = invoke_structured(
         llm,
         _QuickRouteCheck,
-        ROUTER_PROMPT.format(query="What is a B+ Tree index in databases?"),
+        ROUTER_PROMPT.format_messages(query="What is a B+ Tree index in databases?"),
     )
     print(f"      Route={res.route} | Reason={res.reason} ({time.perf_counter() - t0:.2f}s)")
     print("Phase 1 check PASSED.")
@@ -58,21 +58,18 @@ def cmd_ingest(
     course_code: str,
     course_name: str | None = None,
     force: bool = False,
-    no_ocr_llm: bool = False,
+    describe_images: bool = False,
 ) -> None:
     """Ingest a specific PDF/DOCX/PPTX/MD file into PostgreSQL + pgvector."""
-    if no_ocr_llm:
-        os.environ["ENABLE_OCR_LLM_DESCRIPTION"] = "false"
-        get_settings.cache_clear()
-
     path = Path(file_path.strip().strip('"').strip("'"))
-    print(f"Ingesting: {path} -> course={course_code} (force={force}, no_ocr_llm={no_ocr_llm})")
+    print(f"Ingesting: {path} -> course={course_code} (force={force}, describe_images={describe_images})")
     t0 = time.perf_counter()
     result = ingest_file(
         file_path=path,
         course_code=course_code,
         course_name=course_name,
         force=force,
+        describe_images=describe_images or None,
     )
     elapsed = time.perf_counter() - t0
 
@@ -125,7 +122,7 @@ def cmd_ask(
         print(f"\n=== Retrieved {len(chunks)} chunk(s) in {time.perf_counter() - t0:.2f}s ===")
         for idx, c in enumerate(chunks, start=1):
             print(
-                f"\n[{idx}] [{c.file_name}, page {c.page_number}] "
+                f"\n[{idx}] {source_label(c.file_name, c.page_number)} "
                 f"score={c.score:.3f} type={c.content_type} section={c.section_path}"
             )
             if c.image_paths:
@@ -137,7 +134,7 @@ def cmd_ask(
     print(f"\n=== Sources ({len(res.sources)}) ===")
     for c in res.sources:
         print(
-            f"- [{c.file_name}, page {c.page_number}] "
+            f"- {source_label(c.file_name, c.page_number)} "
             f"score={c.score:.3f} type={c.content_type} section={c.section_path}"
         )
     print(f"\n=== Qwen2.5-7B Answer ({time.perf_counter() - t0:.2f}s) ===")
@@ -206,8 +203,8 @@ def run_interactive() -> None:
                 course = input("Mã môn học [CS101]: ").strip() or "CS101"
                 cname = input("Tên môn học (Enter nếu trùng mã): ").strip() or None
                 force = input("Ép nạp lại nếu trùng hash? (y/N): ").strip().lower() == "y"
-                no_ocr = input("Tắt Qwen mô tả ảnh OCR để chạy nhanh? (y/N): ").strip().lower() == "y"
-                cmd_ingest(fpath, course, cname, force=force, no_ocr_llm=no_ocr)
+                describe = input("Dùng Qwen mô tả ảnh (chậm, mặc định chỉ OCR)? (y/N): ").strip().lower() == "y"
+                cmd_ingest(fpath, course, cname, force=force, describe_images=describe)
             elif choice in {"3", "4"}:
                 course = input("Mã môn học (Enter để tìm tất cả): ").strip() or None
                 query = input("Câu hỏi: ").strip()
@@ -236,9 +233,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest.add_argument("--course-name", default=None, help="Display course name")
     p_ingest.add_argument("--force", action="store_true", help="Force re-ingest even if hash matches")
     p_ingest.add_argument(
-        "--no-ocr-llm",
+        "--describe-images",
         action="store_true",
-        help="Skip Qwen OCR description to ingest faster on CPU",
+        help="Also describe images with Qwen (slow on CPU; add --force for an unchanged file)",
     )
 
     p_ask = sub.add_parser("ask", help="Ask a question using Vector RAG.")
@@ -272,7 +269,7 @@ def main() -> None:
             course_code=args.course,
             course_name=args.course_name,
             force=args.force,
-            no_ocr_llm=args.no_ocr_llm,
+            describe_images=args.describe_images,
         )
     elif args.command == "ask":
         cmd_ask(

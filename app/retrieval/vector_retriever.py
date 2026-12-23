@@ -1,5 +1,6 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
+from app.database.models.document import Chunk
 from app.database.repositories.chunk_repo import ChunkRepository
 from app.database.session import get_db_session
 from app.ingestion.vector_builder import get_embedder
@@ -16,6 +17,8 @@ class RetrievedChunk:
     content: str
     score: float
     image_paths: list[str] = field(default_factory=list)
+    parent_chunk_id: int | None = None
+    chunk_index: int = 0
 
 
 class VectorRetriever:
@@ -69,7 +72,39 @@ class VectorRetriever:
                         content=target_chunk.content,
                         score=similarity,
                         image_paths=image_paths,
+                        parent_chunk_id=target_chunk.parent_chunk_id,
+                        chunk_index=target_chunk.chunk_index,
                     )
                 )
 
             return results
+
+    def load_parent(self, hit: RetrievedChunk) -> RetrievedChunk | None:
+        """The parent section of a child hit, labelled like the hit."""
+        if hit.parent_chunk_id is None:
+            return None
+        with get_db_session() as session:
+            parent = ChunkRepository(session).get_by_id(hit.parent_chunk_id)
+            return None if parent is None else self._related(hit, parent)
+
+    def load_neighbors(self, hit: RetrievedChunk) -> list[RetrievedChunk]:
+        """Sibling chunks around a child hit, closest first."""
+        with get_db_session() as session:
+            repo = ChunkRepository(session)
+            chunk = repo.get_by_id(hit.chunk_id)
+            if chunk is None:
+                return []
+            return [self._related(hit, sibling) for sibling in repo.get_sibling_chunks(chunk)]
+
+    @staticmethod
+    def _related(hit: RetrievedChunk, chunk: Chunk) -> RetrievedChunk:
+        return replace(
+            hit,
+            chunk_id=chunk.id,
+            parent_chunk_id=chunk.parent_chunk_id,
+            chunk_index=chunk.chunk_index,
+            page_number=chunk.page_number,
+            section_path=chunk.section_path,
+            content_type=chunk.content_type,
+            content=chunk.content,
+        )

@@ -7,7 +7,7 @@
 ## Môi trường & Thông số đã chốt (Local-Only)
 
 - **LLM:** `model/Qwen2.5-7B-Instruct-Q4_K_M.gguf` chạy qua `llama-cpp-python` (`ChatLlamaCpp`)
-  - `n_ctx=4096`, `n_threads=4`, `temperature=0.1`
+  - `n_ctx=4096`, `n_threads=4`, `temperature=0.1`, `max_tokens=512` (structured output: `256`), ngân sách prompt RAG `2500` token
   - **Benchmark thực tế:** `3.04 tokens/s` | RAM tiến trình: `~6.3 GB` (loaded) → `~7.5 GB` (generating)
 - **Database:** PostgreSQL 16.16 + `pgvector 1.0.0` chạy trong Docker container `cs-study-postgres` (port `5432`, volume `cs-study-postgres-data`, DB `cs_study_copilot`)
 - **Embedding & OCR:** `intfloat/multilingual-e5-small` (384 dims, max 512 tokens) + `PaddleOCR` (`lang="vi"`)
@@ -30,13 +30,13 @@
 ## Phase 2: Hybrid Local Ingestion & Vector RAG — [DONE — 23/12/2026 19:18]
 
 - [x] **Cấu hình & Repositories mở rộng:** *(23/12/2026 19:14)*
-  - `app/core/config.py` & `.env.example`: đường dẫn `data/raw`, `data/parsed_md`, `data/extracted_images`, `data/ocr_cache`, `ocr_lang="vi"`, `enable_ocr_llm_description=True`, `parser_version`, `chunking_version`, `chunk_size_tokens=400`, `chunk_overlap_tokens=70`
+  - `app/core/config.py` & `.env.example`: đường dẫn `data/raw`, `data/parsed_md`, `data/extracted_images`, `data/ocr_cache`, `ocr_lang="vi"`, `enable_ocr_llm_description=False` (bật bằng `--describe-images`), `parser_version=1.1`, `parser_version`, `chunking_version`, `chunk_size_tokens=400`, `chunk_overlap_tokens=70`
   - `document_repo.py` (`get_by_file_path`, `delete_document_contents`, `get_pages_for_document`) & `chunk_repo.py` (`search_similar_with_scores`, `get_chunks_for_document`)
 - [x] **Manifest & Hashing:** `app/ingestion/hash_store.py` (`compute_file_sha256`, `compute_bytes_sha256`, `ImageCacheStore`), `app/ingestion/manifest.py` (`evaluate_ingestion_action`: `skip` / `ingest_new` / `reprocess_all` / `rebuild_vectors`) *(23/12/2026 19:15)*
 - [x] **Parsers & Vision/OCR:** *(23/12/2026 19:15)*
   - `app/ingestion/parser.py`: Parse `.pdf` (`pymupdf` + `pymupdf4llm`), `.docx` (`python-docx`), `.pptx` (`python-pptx`), `.md` sang Markdown từng trang + xuất `data/parsed_md/`
   - `app/ingestion/vision_processor.py`: Lọc icon/logo nhỏ, tỷ lệ dị biệt, ảnh đơn sắc, ảnh trùng SHA-256; lưu ảnh gốc tại `data/extracted_images/`
-  - `app/ingestion/ocr_processor.py`: `PaddleOCR` lazy singleton (cache theo SHA-256 ảnh) + `Qwen2.5-7B` tạo mô tả text (`<!-- DIAGRAM_OCR_START -->`)
+  - `app/ingestion/ocr_processor.py`: `PaddleOCR` lazy singleton (cache theo SHA-256 ảnh) + `Qwen2.5-7B` tạo mô tả text khi bật `--describe-images`, mặc định chỉ OCR (`<!-- DIAGRAM_OCR_START -->`)
 - [x] **Chunking Nâng Cao (`app/ingestion/chunker.py`):** *(23/12/2026 19:16)*
   - Chia phân cấp theo đề mục Markdown (`#` → `##` → `###` → fallback Sliding Window `400` tokens, overlap `70` tokens)
   - Giữ nguyên khối `code`, `table` (lặp lại header khi bảng quá dài), `diagram_ocr`
@@ -50,6 +50,31 @@
   - `scripts/test_chunker.py` (**PASSED** trên CPU)
   - `scripts/test_ingestion.py` (chạy kiểm tra ingestion + incremental skip trên PostgreSQL)
   - `scripts/test_vector_rag.py` (chạy kiểm tra pgvector HNSW + Qwen2.5-7B citation)
+
+---
+
+## Hardening sau audit
+
+### Batch 1 — [Đã xong code & kiểm thử, chờ duyệt — 23/12/2026]
+
+- [x] Model chỉ load một lần, `temperature` / `max_tokens` theo từng lời gọi
+- [x] Re-ingest an toàn: xử lý nặng trước, ghi DB trong một transaction
+- [x] `rebuild_vectors` dùng đúng tên môn hiển thị
+- [x] `--describe-images` thay cho `--no-ocr-llm` (mặc định chỉ OCR); `parser_version=1.1`
+- [x] Ngân sách token cho prompt RAG; giới hạn trả lời `512` token
+- [x] Trả lời theo ngôn ngữ câu hỏi; nhãn nguồn `[file, page N]`
+- [x] Gọi LLM qua `ChatPromptTemplate` + LCEL
+
+### Batch 2 — [TODO]
+
+- [ ] `chunker.py`: giới hạn 512 token của E5 (tính cả header và prefix) và `section_path` qua ranh giới trang (audit #4, #7)
+- [ ] Embedder chạy offline thật sự (`local_files_only=True`): hiện khi load có cảnh báo gửi request tới HF Hub
+- [ ] OCR tiếng Việt mất ký tự: `PP-OCRv6_medium_rec` không có `ị ế ỏ ố ả ớ` trong từ điển. Ảnh hưởng cả text lưu mặc định lẫn mô tả của Qwen (đã thấy mô tả bị đảo nghĩa)
+
+### Batch 3 & 4 — [TODO]
+
+- [ ] HNSW iterative scan, ngưỡng điểm tương đồng, citation DOCX theo `section_path`, adapter `langchain-core` (audit #5, #6, #8)
+- [ ] Spike grammar / `response_format` sau `invoke_structured()` (audit #9)
 
 ---
 
@@ -74,6 +99,12 @@ docker start cs-study-postgres
 python -m scripts.test_chunker
 python -m scripts.test_ingestion
 python -m scripts.test_vector_rag
+
+# Kiểm thử Batch 1
+python -m scripts.test_language
+python -m scripts.test_context_budget
+python -m scripts.test_llm_singleton
+python -m scripts.test_ingestion_atomic
 
 # Kiểm thử DB & LLM Phase 1
 python -m scripts.test_db_schema
