@@ -1,9 +1,15 @@
+import logging
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.database.models.document import Chunk, Document, DocumentPage
+
+logger = logging.getLogger(__name__)
+
+# Candidate list size for pgvector < 0.8, which cannot resume a filtered HNSW scan
+_FALLBACK_EF_SEARCH = 200
 
 
 class ChunkRepository:
@@ -76,6 +82,21 @@ class ChunkRepository:
         )
         return list(self.session.scalars(stmt).all())
 
+    def _tune_filtered_search(self) -> None:
+        """Stop WHERE filters from starving the HNSW scan; SET LOCAL ends with the transaction."""
+        version = self.session.scalar(
+            text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+        )
+        if tuple(int(part) for part in version.split(".")[:2]) >= (0, 8):
+            self.session.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+        else:
+            self.session.execute(text(f"SET LOCAL hnsw.ef_search = {_FALLBACK_EF_SEARCH}"))
+
+    @staticmethod
+    def _warn_if_short(found: int, limit: int) -> None:
+        if found < limit:
+            logger.warning("Vector search returned %d of %d requested chunks", found, limit)
+
     def search_similar(
         self,
         query_embedding: list[float],
@@ -94,8 +115,13 @@ class ChunkRepository:
             stmt = stmt.where(Chunk.content_type.in_(content_types))
         if page_number is not None:
             stmt = stmt.where(Chunk.page_number == page_number)
-        stmt = stmt.order_by(Chunk.embedding.cosine_distance(query_embedding)).limit(limit)
-        return list(self.session.scalars(stmt).all())
+        distance_expr = Chunk.embedding.cosine_distance(query_embedding)
+        stmt = stmt.add_columns(distance_expr).order_by(distance_expr).limit(limit)
+        self._tune_filtered_search()
+        rows = self.session.execute(stmt).all()
+        self._warn_if_short(len(rows), limit)
+        # relaxed_order may return neighbours slightly out of order
+        return [row[0] for row in sorted(rows, key=lambda row: row[1])]
 
     def search_similar_with_scores(
         self,
@@ -133,8 +159,10 @@ class ChunkRepository:
             stmt = stmt.where(Chunk.page_number == page_number)
 
         stmt = stmt.order_by(distance_expr).limit(limit)
+        self._tune_filtered_search()
         rows = self.session.execute(stmt).all()
+        self._warn_if_short(len(rows), limit)
         return [
             (row[0], float(row[1]), str(row[2]), list(row[3] or []))
-            for row in rows
+            for row in sorted(rows, key=lambda row: row[1])
         ]

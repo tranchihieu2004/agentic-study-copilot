@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field, replace
 
+from app.core.config import get_settings
 from app.database.models.document import Chunk
 from app.database.repositories.chunk_repo import ChunkRepository
 from app.database.session import get_db_session
@@ -32,7 +33,10 @@ class VectorRetriever:
         document_id: int | None = None,
         content_types: list[str] | None = None,
         expand_parent: bool = True,
+        min_score: float | None = None,
     ) -> list[RetrievedChunk]:
+        if min_score is None:
+            min_score = get_settings().rag_min_score
         embedder = get_embedder()
         query_vec = embedder.embed_query(query)
 
@@ -50,6 +54,10 @@ class VectorRetriever:
             seen_ids: set[int] = set()
 
             for chunk, distance, file_name, image_paths in hits:
+                similarity = max(0.0, 1.0 - distance)
+                if min_score is not None and similarity < min_score:
+                    continue
+
                 target_chunk = chunk
                 if expand_parent and chunk.parent_chunk_id is not None:
                     parent = chunk_repo.get_parent_chunk(chunk)
@@ -60,7 +68,6 @@ class VectorRetriever:
                     continue
                 seen_ids.add(target_chunk.id)
 
-                similarity = max(0.0, 1.0 - distance)
                 results.append(
                     RetrievedChunk(
                         chunk_id=target_chunk.id,

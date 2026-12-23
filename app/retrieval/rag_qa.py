@@ -31,7 +31,7 @@ def format_context_with_citations(chunks: list[RetrievedChunk]) -> str:
     blocks: list[str] = []
     for c in chunks:
         sec = f"Section: {c.section_path}\n" if c.section_path else ""
-        blocks.append(f"{source_label(c.file_name, c.page_number)}\n{sec}{c.content}")
+        blocks.append(f"{source_label(c.file_name, c.page_number, c.section_path)}\n{sec}{c.content}")
     return "\n\n---\n\n".join(blocks)
 
 
@@ -58,12 +58,17 @@ def answer_with_vector_rag(
     query: str,
     course_id: int | None = None,
     top_k: int = 4,
+    document_id: int | None = None,
 ) -> RagAnswer:
     """Retrieve relevant chunks via pgvector and answer with local Qwen2.5-7B-Instruct."""
     retriever = VectorRetriever()
     # Child hits only: parents are expanded below, where the token budget is known
     hits = retriever.retrieve(
-        query=query, top_k=top_k, course_id=course_id, expand_parent=False
+        query=query,
+        top_k=top_k,
+        course_id=course_id,
+        document_id=document_id,
+        expand_parent=False,
     )
     if not hits:
         return RagAnswer(answer=insufficient_context_reply(query), sources=[])
@@ -88,6 +93,6 @@ def answer_with_vector_rag(
     text = chain.invoke(build_messages(query, chunks)).strip()
     # A refusal cites nothing; every other answer must name its sources
     if text.strip("\"'") != insufficient_context_reply(query):
-        labels = [source_label(c.file_name, c.page_number) for c in chunks]
+        labels = [source_label(c.file_name, c.page_number, c.section_path) for c in chunks]
         text = ensure_citation(text, labels, sources_heading(query))
     return RagAnswer(answer=text, sources=chunks)

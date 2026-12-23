@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     # RAG prompt budget, measured on the rendered chat prompt
     rag_prompt_token_budget: int = 2500
     rag_chunk_token_cap: int = 700  # largest parent section expanded in place of its child
+    rag_min_score: float | None = None  # E5 cosine similarity cutoff; None = off
 
     # Local Embedding & OCR
     embedding_model: str = "intfloat/multilingual-e5-small"

@@ -103,7 +103,7 @@ def main() -> None:
 
     for lang, query, fact in ANSWERABLE:
         result = _ask(lang, query, course_id)
-        labels = {source_label(s.file_name, s.page_number) for s in result.sources}
+        labels = {source_label(s.file_name, s.page_number, s.section_path) for s in result.sources}
         cited = set(_BRACKET_RE.findall(result.answer))
         check(not _CJK_RE.search(result.answer), f"CJK characters: {query}")
         check(detect_language(result.answer) == lang, f"wrong language: {query}")

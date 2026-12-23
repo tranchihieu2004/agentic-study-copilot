@@ -122,7 +122,7 @@ def cmd_ask(
         print(f"\n=== Retrieved {len(chunks)} chunk(s) in {time.perf_counter() - t0:.2f}s ===")
         for idx, c in enumerate(chunks, start=1):
             print(
-                f"\n[{idx}] {source_label(c.file_name, c.page_number)} "
+                f"\n[{idx}] {source_label(c.file_name, c.page_number, c.section_path)} "
                 f"score={c.score:.3f} type={c.content_type} section={c.section_path}"
             )
             if c.image_paths:
@@ -130,11 +130,13 @@ def cmd_ask(
             print(c.content[:500] + ("..." if len(c.content) > 500 else ""))
         return
 
-    res = answer_with_vector_rag(query=query, course_id=course_id, top_k=top_k)
+    res = answer_with_vector_rag(
+        query=query, course_id=course_id, top_k=top_k, document_id=document_id
+    )
     print(f"\n=== Sources ({len(res.sources)}) ===")
     for c in res.sources:
         print(
-            f"- {source_label(c.file_name, c.page_number)} "
+            f"- {source_label(c.file_name, c.page_number, c.section_path)} "
             f"score={c.score:.3f} type={c.content_type} section={c.section_path}"
         )
     print(f"\n=== Qwen2.5-7B Answer ({time.perf_counter() - t0:.2f}s) ===")
