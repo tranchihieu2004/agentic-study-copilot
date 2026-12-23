@@ -25,6 +25,10 @@ pillow>=10.3.0
 opencv-python-headless>=4.9.0.80
 paddlepaddle>=3.0.0
 paddleocr>=2.7.3
+# VietOCR pins old pillow: install it separately with `pip install --no-deps vietocr==0.3.13`
+torchvision>=0.29
+einops
+gdown
 
 # Embeddings & Graph (Local)
 sentence-transformers>=3.0.0

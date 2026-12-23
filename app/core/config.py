@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     embedding_model: str = "intfloat/multilingual-e5-small"
     embedding_dim: int = 384
     ocr_lang: str = "vi"
+    vietocr_dir: str = "model/vietocr"
     enable_ocr_llm_description: bool = False
 
     # Local Data & Ingestion Directories
@@ -37,7 +38,7 @@ class Settings(BaseSettings):
     ocr_cache_dir: str = "data/ocr_cache"
 
     # Ingestion Pipeline Versions & Chunking
-    parser_version: str = "1.1"
+    parser_version: str = "1.2"
     chunking_version: str = "1.1"
     chunk_size_tokens: int = 400
     chunk_overlap_tokens: int = 70
