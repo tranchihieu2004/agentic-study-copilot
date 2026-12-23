@@ -55,7 +55,7 @@
 
 ## Hardening sau audit
 
-### Batch 1 — [Đã xong code & kiểm thử, chờ duyệt — 23/12/2026]
+### Batch 1 — [DONE — `36849df`]
 
 - [x] Model chỉ load một lần, `temperature` / `max_tokens` theo từng lời gọi
 - [x] Re-ingest an toàn: xử lý nặng trước, ghi DB trong một transaction
@@ -65,16 +65,38 @@
 - [x] Trả lời theo ngôn ngữ câu hỏi; nhãn nguồn `[file, page N]`
 - [x] Gọi LLM qua `ChatPromptTemplate` + LCEL
 
-### Batch 2 — [TODO]
+### Batch 2 — [DONE — `c2c1501`]
 
-- [ ] `chunker.py`: giới hạn 512 token của E5 (tính cả header và prefix) và `section_path` qua ranh giới trang (audit #4, #7)
-- [ ] Embedder chạy offline thật sự (`local_files_only=True`): hiện khi load có cảnh báo gửi request tới HF Hub
-- [ ] OCR tiếng Việt mất ký tự: `PP-OCRv6_medium_rec` không có `ị ế ỏ ố ả ớ` trong từ điển. Ảnh hưởng cả text lưu mặc định lẫn mô tả của Qwen (đã thấy mô tả bị đảo nghĩa)
+- [x] `chunking_version=1.1`: đếm token bằng tokenizer thật của `multilingual-e5-small` (gồm header + `"passage: "`, <=512, lớn nhất đo được 510/512); tách khối `code`/`diagram_ocr` quá lớn (audit #4)
+- [x] `heading_stack` giữ qua ranh giới trang PDF (audit #7)
+- [x] Embedder offline (`local_files_only=True`)
 
-### Batch 3 & 4 — [TODO]
+### Batch 2.5 — OCR tiếng Việt — [DONE — `c746d9c`]
 
-- [ ] HNSW iterative scan, ngưỡng điểm tương đồng, citation DOCX theo `section_path`, adapter `langchain-core` (audit #5, #6, #8)
-- [ ] Spike grammar / `response_format` sau `invoke_structured()` (audit #9)
+- [x] `parser_version=1.2`: PaddleOCR detection (`enable_mkldnn=False`) + VietOCR `vgg_seq2seq` offline (`scripts/download_ocr_models.py`, ~90 MB); cache OCR cũ bị bỏ qua
+- [x] `vietocr` cài bằng `--no-deps` (+ `torchvision 0.29.2`, `einops`, `gdown`); cảnh báo `pip check` về pin của VietOCR là bình thường
+- [x] Nạp lại `Imbalanced Data.pdf`: 51.52s, không lỗi
+
+### Batch 3 — Retrieval & adapter — [DONE — `5d7a3ac`]
+
+- [x] `pgvector 1.0.0`: `SET LOCAL hnsw.iterative_scan = relaxed_order`, sắp lại theo distance (audit #5)
+- [x] `scripts/measure_e5_scores.py` (audit #6). Kết quả OS101: positive mọi hit `0.816–0.884`, top-1 `0.834–0.884`; negative top-1 `0.770–0.863` (câu "Banker" `0.863`, "phở bò" `0.814`; tiếng Việt cao hơn tiếng Anh ~`+0.03`). `rag_min_score` giữ `None`; `0.80` chỉ là ứng viên lọc thô, không thay được `Grader`
+- [x] Citation DOCX theo `section_path` + chặn ngoặc thừa (audit #8); `--doc-id` áp dụng cho RAG đầy đủ
+- [x] Adapter LangChain `Document`: `app/retrieval/documents.py`
+
+### Batch 4 — Structured output GBNF — [DONE — `4395158`]
+
+- [x] `invoke_structured()` dùng `grammar=` làm đường chính, `max_tokens=256`, 3 lần thử, fallback tool/JSON; chữ ký `(llm, schema, prompt, ...)` giữ nguyên (audit #9)
+- [x] `spike_grammar --run-model`: grammar đúng ngay lần đầu `5/5`, `0` retry, `897` prompt token (cũ `1226`, -26.8%), `101.6s` (so với `156.8s`, CPU dao động; cần xác nhận baseline); plain lỗi `4/5` do `max_length=120`
+
+### Lưu ý & backlog nhỏ
+
+- [ ] `temperature=0`: output bị cắt có thể lặp lại và fail cả 3 lần (Phase 3: phân biệt `finish_reason="length"` với lỗi validation, phản hồi lỗi khi retry)
+- [ ] `langchain-community` đã archived; pin `0.4.2`, chỉ import trong `app/llm/` (`model.py`, `structured_output.py`; ngoài ra có `scripts/spike_grammar.py`)
+- [ ] Citation DOCX chưa thử với file `.docx` thật
+- [ ] Kiểm tra `rag_min_score=0.80` trên môn chỉ có tiếng Anh trước khi đặt trong `.env`
+- [ ] Thẩm mỹ: `**` / khoảng trắng PDF còn trong `section_path`, dòng header lặp giữa chunk heading và chunk text đầu, ngoặc thừa do model 7B
+- [ ] Kiểm tra output OCR tiếng Việt của sơ đồ trước khi bật `--describe-images`
 
 ---
 
@@ -85,6 +107,8 @@
 - [ ] `app/nodes/`: `router.py`, `retriever.py`, `grader.py`, `rewrite.py` (`retry_count <= 2`), `generator.py` (bắt buộc citation `[file_name, page/slide]`)
 - [ ] LangGraph `StateGraph` + **PostgreSQL Checkpointer** (`langgraph-checkpoint-postgres`, đồng bộ `Conversation.thread_id`)
 - [ ] Script kiểm thử End-to-End Hybrid GraphRAG
+- [ ] (Tùy chọn) Công tắc `LLM_BACKEND=llamacpp|api` trong `app/core/config.py` + `app/llm/`. Lưu ý: nếu `api` là cloud API hoặc cần API key thì trái ràng buộc cứng trong `CLAUDE.md`/`SKILL.md`, phải quyết định lại trước khi làm
+- [ ] (Tùy chọn) Hybrid `tsvector`/BM25 trong PostgreSQL để lọc negative điểm cao như "Banker"
 
 ---
 
