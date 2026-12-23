@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Literal
 
 from app.ingestion.parser import ParsedDocument
+from app.ingestion.vector_builder import get_embedder
 
 ContentType = Literal["text", "heading", "list", "table", "code", "diagram_ocr"]
 
@@ -26,13 +27,15 @@ class ChunkDraft:
     metadata_json: dict = field(default_factory=dict)
 
 
-def estimate_tokens(text: str) -> int:
-    """Conservative token counter safe for Vietnamese, English, and code (under 512 limit)."""
-    if not text:
-        return 0
-    word_est = int(len(text.split()) * 1.45)
-    char_est = (len(text) + 2) // 3
-    return max(word_est, char_est, 1)
+E5_MAX_TOKENS = 512  # includes <s> and </s>
+_MAX_HEADER_TOKENS = 160  # longest header we let eat into the E5 window
+_MAX_SECTION_PATH_CHARS = 512  # chunks.section_path column size
+
+
+def count_e5_tokens(text: str) -> int:
+    """Exact token count, special tokens included, as the E5 model will see `text`."""
+    tokenizer = get_embedder().model.tokenizer
+    return len(tokenizer(text, truncation=False, verbose=False)["input_ids"])
 
 
 def _format_embedding_text(
@@ -45,6 +48,82 @@ def _format_embedding_text(
     else:
         header = f"[Môn: {course_name}]"
     return f"passage: {header}\n{raw_content}"
+
+
+def _header_path(
+    course_name: str,
+    section_path: str | None,
+    token_counter: Callable[[str], int],
+) -> str | None:
+    """Section path for the header; very long paths lose their outermost headings."""
+    path = section_path
+    while path and token_counter(_format_embedding_text("", course_name, path)) > _MAX_HEADER_TOKENS:
+        if " > " in path:
+            path = path.split(" > ", 1)[1]
+        else:
+            path = path[: len(path) // 2]
+    return path
+
+
+def _hard_split(text: str, fits: Callable[[str], bool]) -> list[str]:
+    """Last resort: halve at the newline or space nearest the middle until each part fits."""
+    if len(text) < 2 or fits(text):
+        return [text]
+    mid = len(text) // 2
+    cut = mid
+    for sep in ("\n", " "):
+        found = [i for i in (text.rfind(sep, 0, mid), text.find(sep, mid)) if i > 0]
+        if found:
+            cut = min(found, key=lambda i: abs(i - mid))
+            break
+    parts = [text[:cut].rstrip(), text[cut:].lstrip("\n")]
+    return [piece for part in parts if part.strip() for piece in _hard_split(part, fits)]
+
+
+def _split_block(
+    content_type: ContentType,
+    text: str,
+    fits: Callable[[str], bool],
+) -> list[str]:
+    """Split a block that exceeds E5's window, keeping code fences and OCR labels on every part."""
+    if fits(text):
+        return [text]
+
+    lines = text.splitlines()
+    prefix, suffix = "", ""
+    if content_type == "code" and lines and lines[0].strip().startswith("```"):
+        prefix = lines.pop(0) + "\n"
+        if lines and lines[-1].strip().startswith("```"):
+            lines.pop()
+        suffix = "\n```"
+    elif content_type == "diagram_ocr" and len(lines) > 1 and lines[0].endswith("]:"):
+        prefix = lines.pop(0) + "\n"
+    elif content_type == "table" and len(lines) > 2:
+        prefix = "\n".join(lines[:2]) + "\n"
+        lines = lines[2:]
+
+    def _wrap(body: str) -> str:
+        return f"{prefix}{body}{suffix}"
+
+    if not fits(_wrap("x")):  # the wrapper alone is too long to repeat
+        return _hard_split(text, fits)
+
+    parts: list[str] = []
+    buf: list[str] = []
+    for line in lines:
+        if buf and not fits(_wrap("\n".join(buf + [line]))):
+            parts.append("\n".join(buf))
+            buf = []
+        buf.append(line)
+    if buf:
+        parts.append("\n".join(buf))
+
+    return [
+        _wrap(piece)
+        for part in parts
+        if part.strip()
+        for piece in _hard_split(part, lambda body: fits(_wrap(body)))
+    ]
 
 
 @dataclass(slots=True)
@@ -66,35 +145,66 @@ class _SectionNode:
         return "\n\n".join(p for p in parts if p).strip()
 
 
-def _build_section_tree(markdown: str) -> list[_SectionNode]:
-    """Build a hierarchical tree of Markdown sections by #, ##, ###..."""
+def _join_path(heading_stack: list[tuple[int, str]]) -> str:
+    path = " > ".join(title for _, title in heading_stack)
+    while len(path) > _MAX_SECTION_PATH_CHARS and " > " in path:
+        path = path.split(" > ", 1)[1]
+    return path[-_MAX_SECTION_PATH_CHARS:]
+
+
+def _build_section_tree(
+    markdown: str,
+    heading_stack: list[tuple[int, str]],
+) -> list[_SectionNode]:
+    """Build a tree of Markdown sections for one page by #, ##, ###...
+
+    `heading_stack` holds the (level, title) headings still open from earlier
+    pages and is updated in place, so text before the first heading of a page
+    stays in its section.
+    """
     root_nodes: list[_SectionNode] = []
     stack: list[_SectionNode] = []
     preamble_lines: list[str] = []
     in_code_fence = False
+    in_diagram = False
+    carried_level = heading_stack[-1][0] if heading_stack else 0
+    carried_path = _join_path(heading_stack)
 
     def _flush_preamble() -> None:
         if preamble_lines and any(line.strip() for line in preamble_lines):
             root_nodes.append(
-                _SectionNode(level=0, title="", section_path="", lines=list(preamble_lines))
+                _SectionNode(
+                    level=carried_level,
+                    title="",
+                    section_path=carried_path,
+                    lines=list(preamble_lines),
+                )
             )
             preamble_lines.clear()
 
     for line in markdown.splitlines():
         stripped = line.strip()
-        if stripped.startswith("```"):
+        if _DIAGRAM_START_RE.match(stripped):
+            in_diagram = True
+        elif _DIAGRAM_END_RE.match(stripped):
+            in_diagram = False
+        elif stripped.startswith("```") and not in_diagram:
             in_code_fence = not in_code_fence
 
-        heading_match = None if in_code_fence else _HEADING_RE.match(stripped)
+        # "#" lines inside code or OCR text are not headings
+        heading_match = None if in_code_fence or in_diagram else _HEADING_RE.match(stripped)
         if heading_match:
             _flush_preamble()
             level = len(heading_match.group(1))
             title = heading_match.group(2).strip()
+            while heading_stack and heading_stack[-1][0] >= level:
+                heading_stack.pop()
+            heading_stack.append((level, title))
             while stack and stack[-1].level >= level:
                 stack.pop()
-            parent_path = stack[-1].section_path if stack else ""
-            sec_path = f"{parent_path} > {title}" if parent_path else title
-            node = _SectionNode(level=level, title=title, section_path=sec_path, lines=[line])
+            node = _SectionNode(
+                level=level, title=title, section_path=_join_path(heading_stack), lines=[line]
+            )
             if stack:
                 stack[-1].children.append(node)
             else:
@@ -292,13 +402,19 @@ def _chunk_section_node(
     max_tokens: int,
     overlap_tokens: int,
     token_counter: Callable[[str], int],
+    course_name: str,
 ) -> list[tuple[str | None, ContentType, str]]:
     """Hierarchical splitting: whole section -> child headings -> atomic blocks + sliding window."""
+    chunk_size = max_tokens
     full_md = node.full_markdown()
     if not full_md:
         return []
 
     sec_path = node.section_path or None
+    header_path = _header_path(course_name, sec_path, token_counter)
+    # Room left for content once the "passage: " prefix, header and special tokens are counted
+    hard_limit = E5_MAX_TOKENS - token_counter(_format_embedding_text("", course_name, header_path))
+    max_tokens = min(max_tokens, hard_limit)
 
     # 1. If the entire heading section fits within chunk_size AND has no special atomic splits needed
     if token_counter(full_md) <= max_tokens and not node.children:
@@ -319,7 +435,10 @@ def _chunk_section_node(
                 for tbl_part in _split_large_table(b_text, max_tokens, token_counter):
                     results.append((sec_path, "table", tbl_part))
             elif b_type in {"code", "diagram_ocr"}:
-                results.append((sec_path, b_type, b_text))
+                # Stay atomic unless E5 would truncate them
+                fits = lambda t: token_counter(t) <= hard_limit
+                for piece in _split_block(b_type, b_text, fits):
+                    results.append((sec_path, b_type, piece))
             else:
                 for piece in _sliding_window_split(b_text, max_tokens, overlap_tokens, token_counter):
                     results.append((sec_path, b_type, piece))
@@ -327,15 +446,11 @@ def _chunk_section_node(
     # 3. Recurse into child headings (##, ###, ...)
     for child in node.children:
         child_md = child.full_markdown()
-        if child_md and token_counter(child_md) <= max_tokens and not child.children:
-            blocks = _extract_atomic_blocks(child_md)
-            if len(blocks) == 1:
-                results.append((child.section_path or None, blocks[0][0], blocks[0][1]))
-                continue
-            if all(b_type in {"text", "heading", "list"} for b_type, _ in blocks):
-                results.append((child.section_path or None, "text", child_md))
-                continue
-        results.extend(_chunk_section_node(child, max_tokens, overlap_tokens, token_counter))
+        if child_md:
+            # The child recomputes its own budget: its header is longer than ours
+            results.extend(
+                _chunk_section_node(child, chunk_size, overlap_tokens, token_counter, course_name)
+            )
 
     return results
 
@@ -346,25 +461,47 @@ def chunk_document(
     chunk_size_tokens: int = 400,
     chunk_overlap_tokens: int = 70,
     enable_parent_child: bool = True,
-    token_counter: Callable[[str], int] = estimate_tokens,
+    token_counter: Callable[[str], int] = count_e5_tokens,
 ) -> list[ChunkDraft]:
-    """Chunk a ParsedDocument using heading-aware splitting, atomic blocks, overlap, and E5 prefix."""
+    """Chunk a ParsedDocument using heading-aware splitting, atomic blocks, overlap, and E5 prefix.
+
+    Each draft's `token_count` is the size of its full E5 input (prefix, header,
+    content, special tokens). No `embedding_text` exceeds `E5_MAX_TOKENS`.
+    """
     drafts: list[ChunkDraft] = []
     next_idx = 0
+    heading_stack: list[tuple[int, str]] = []
+
+    def _embedding_text(content: str, section_path: str | None) -> str:
+        header_path = _header_path(course_name, section_path, token_counter)
+        return _format_embedding_text(content, course_name, header_path)
 
     for page in parsed_doc.pages:
         page_md = page.markdown.strip()
         if not page_md:
             continue
 
-        sections = _build_section_tree(page_md)
+        if parsed_doc.file_type == "pptx":
+            heading_stack.clear()  # slides are self-contained
+        sections = _build_section_tree(page_md, heading_stack)
         for sec in sections:
             sec_pieces = _chunk_section_node(
                 sec,
                 max_tokens=chunk_size_tokens,
                 overlap_tokens=chunk_overlap_tokens,
                 token_counter=token_counter,
+                course_name=course_name,
             )
+            # Separators and sentencepiece boundaries can add a few tokens: check the real input
+            sec_pieces = [
+                (path, c_type, part)
+                for path, c_type, text in sec_pieces
+                for part in _split_block(
+                    c_type,
+                    text,
+                    lambda t, p=path: token_counter(_embedding_text(t, p)) <= E5_MAX_TOKENS,
+                )
+            ]
             if not sec_pieces:
                 continue
 
@@ -373,13 +510,10 @@ def chunk_document(
             # Create a parent chunk when a section splits into multiple child chunks
             if enable_parent_child and len(sec_pieces) > 1:
                 parent_idx = next_idx
-                parent_tokens = token_counter(sec_full)
-                # Embed parent only if it safely fits E5's 512-token limit; otherwise search children
-                parent_embed = (
-                    _format_embedding_text(sec_full, course_name, sec.section_path or None)
-                    if parent_tokens <= 480
-                    else None
-                )
+                parent_input = _embedding_text(sec_full, sec.section_path or None)
+                parent_tokens = token_counter(parent_input)
+                # Embed parent only if it fits E5's window; otherwise search children
+                parent_embed = parent_input if parent_tokens <= E5_MAX_TOKENS else None
                 drafts.append(
                     ChunkDraft(
                         chunk_index=next_idx,
@@ -397,16 +531,16 @@ def chunk_document(
                 next_idx += 1
 
             for sec_path, c_type, c_text in sec_pieces:
-                t_count = token_counter(c_text)
+                embedding_text = _embedding_text(c_text, sec_path)
                 drafts.append(
                     ChunkDraft(
                         chunk_index=next_idx,
                         page_number=page.page_number,
                         section_path=sec_path,
                         content_type=c_type,
-                        token_count=t_count,
+                        token_count=token_counter(embedding_text),
                         raw_content=c_text,
-                        embedding_text=_format_embedding_text(c_text, course_name, sec_path),
+                        embedding_text=embedding_text,
                         is_parent=False,
                         parent_local_idx=parent_idx,
                         metadata_json={"file_name": parsed_doc.file_name, "is_parent": False},

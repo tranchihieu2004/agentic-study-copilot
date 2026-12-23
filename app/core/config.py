@@ -38,7 +38,7 @@ class Settings(BaseSettings):
 
     # Ingestion Pipeline Versions & Chunking
     parser_version: str = "1.1"
-    chunking_version: str = "1.0"
+    chunking_version: str = "1.1"
     chunk_size_tokens: int = 400
     chunk_overlap_tokens: int = 70
 

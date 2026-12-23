@@ -10,7 +10,14 @@ class LocalEmbedder:
 
     def __init__(self, model_name: str) -> None:
         self.model_name = model_name
-        self.model = SentenceTransformer(model_name, device="cpu")
+        try:
+            self.model = SentenceTransformer(model_name, device="cpu", local_files_only=True)
+        except OSError as exc:
+            raise RuntimeError(
+                f"Embedding model '{model_name}' is not in the local Hugging Face cache. "
+                "Download it once while online: python -c \"from huggingface_hub import "
+                f"snapshot_download; snapshot_download('{model_name}')\""
+            ) from exc
 
     def embed_passages(self, texts: list[str], batch_size: int = 16) -> list[list[float]]:
         if not texts:
