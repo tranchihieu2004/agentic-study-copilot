@@ -12,6 +12,7 @@ from llama_cpp.llama_grammar import LlamaGrammar
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import get_settings
+from app.llm.model import strip_thinking
 
 T = TypeVar("T", bound=BaseModel)
 Prompt = str | list[BaseMessage]
@@ -41,6 +42,19 @@ def _compile_grammar(schema: type[BaseModel], client: llama_cpp.Llama) -> LlamaG
         return None
 
 
+def _retry_note(finish_reason: str | None, error: Exception | None) -> str:
+    """What to tell the model so a retry is not an identical request."""
+    if finish_reason == "length":
+        return "Your previous reply was cut off. Use far shorter values."
+    if isinstance(error, ValidationError):
+        detail = "; ".join(
+            f"{'.'.join(map(str, e['loc'])) or 'json'}: {e['msg']}" for e in error.errors()[:3]
+        )
+    else:
+        detail = str(error)
+    return f"Your previous reply was invalid ({detail[:200]}). Correct it."
+
+
 def _invoke_with_grammar(
     llm: ChatLlamaCpp,
     schema: type[T],
@@ -50,16 +64,18 @@ def _invoke_with_grammar(
     cap: int,
 ) -> T:
     messages = [HumanMessage(content=prompt)] if isinstance(prompt, str) else list(prompt)
-    hint = HumanMessage(
-        content="Respond ONLY with a JSON object matching this schema: "
-        + json.dumps(schema.model_json_schema())
+    hint = "Respond ONLY with a JSON object matching this schema: " + json.dumps(
+        schema.model_json_schema()
     )
+    note = ""
     for _ in range(attempts):
-        reply = llm.invoke([*messages, hint], grammar=grammar, max_tokens=cap)
+        request = [*messages, HumanMessage(content=f"{hint}{note}")]
+        reply = llm.invoke(request, grammar=grammar, max_tokens=cap)
         try:
-            return schema.model_validate_json(str(reply.content).strip())
+            return schema.model_validate_json(strip_thinking(reply)[0])
         except ValidationError as exc:  # truncated at the cap, or a rule GBNF cannot express
             last_error = exc
+            note = "\n" + _retry_note(reply.response_metadata.get("finish_reason"), exc)
     raise RuntimeError(f"Structured output failed after {attempts} attempts: {last_error}")
 
 
@@ -87,25 +103,42 @@ def invoke_structured(
     prompt: Prompt,
     max_retries: int = 2,
     max_tokens: int | None = None,
+    thinking: bool = False,
 ) -> T:
-    """Invoke local LLM with structured output and lightweight retry/fallback."""
-    cap = max_tokens or get_settings().llm_structured_max_tokens
+    """Structured output with a light retry/fallback.
+
+    `thinking` is accepted for symmetry with invoke_text() but is always off here:
+    a grammar constrains the reply from its first token, leaving no room to think.
+    """
+    if thinking:
+        logger.warning("Structured output ignores thinking=True")
+    settings = get_settings()
+    cap = max_tokens or settings.llm_structured_max_tokens
+    # A temperature the caller chose wins over the structured default
+    if getattr(llm, "temperature", None) == settings.llm_temperature:
+        llm = llm.model_copy(update={"temperature": settings.llm_structured_temperature})
     if isinstance(llm, ChatLlamaCpp):
         grammar = _compile_grammar(schema, llm.client)
         if grammar is not None:
             return _invoke_with_grammar(llm, schema, prompt, grammar, max_retries + 1, cap)
 
-    structured_llm = llm.with_structured_output(schema)
+    # API backend, or a schema llama.cpp cannot express as GBNF
+    structured_llm = llm.with_structured_output(schema, include_raw=True)
     last_error: Exception | None = None
+    request = prompt
 
     for _ in range(max_retries):
+        result = None
         try:
-            result = structured_llm.invoke(prompt, max_tokens=cap)
-            if isinstance(result, schema):
-                return result
-            return schema.model_validate(result)
+            result = structured_llm.invoke(request, max_tokens=cap)
+            if result["parsing_error"] is not None:
+                raise result["parsing_error"]
+            return schema.model_validate(result["parsed"])
         except Exception as exc:
             last_error = exc
+            raw = result["raw"] if result else None
+            finish = raw.response_metadata.get("finish_reason") if raw else None
+            request = _append_instruction(prompt, _retry_note(finish, exc))
 
     # Fallback: ask raw LLM for JSON and parse with Pydantic
     json_hint = _append_instruction(
@@ -113,12 +146,7 @@ def invoke_structured(
         "Respond ONLY with a valid JSON object matching "
         f"fields: {list(schema.model_fields.keys())}.",
     )
-    raw_response = llm.invoke(json_hint, max_tokens=cap)
-    raw_text = (
-        raw_response.content
-        if isinstance(raw_response.content, str)
-        else str(raw_response.content)
-    )
+    raw_text, _ = strip_thinking(llm.invoke(json_hint, max_tokens=cap))
     try:
         parsed = json.loads(_extract_json_block(raw_text))
         return schema.model_validate(parsed)

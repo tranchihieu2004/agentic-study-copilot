@@ -1,9 +1,12 @@
 from functools import lru_cache
+from typing import Literal
+
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """Application settings for 100% local-only CS Study Copilot."""
+    """Application settings for the local-first CS Study Copilot."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -11,10 +14,29 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # Local LLM (llama.cpp + Qwen2.5-7B-Instruct GGUF)
-    llm_model: str = "qwen2.5:7b"
-    llm_model_path: str = "model/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
-    llm_temperature: float = 0.1
+    # LLM backend: local llama.cpp (offline default) or an OpenAI-compatible API
+    llm_backend: Literal["llamacpp", "api"] = "llamacpp"
+    llm_api_model: str = ""
+    llm_api_base_url: str = ""
+    llm_api_key: SecretStr = SecretStr("")  # set via env / .env only
+
+    # Local LLM (llama.cpp + Qwen3-8B GGUF)
+    llm_model: str = "qwen3:8b"
+    llm_model_path: str = "model/Qwen3-8B-Q4_K_M.gguf"
+
+    # Qwen3 sampling: non-thinking is the default for plain calls
+    llm_temperature: float = 0.7
+    llm_top_p: float = 0.8
+    llm_top_k: int = 20
+    llm_min_p: float = 0.0
+    llm_presence_penalty: float = 0.0  # the GGUF card suggests 1.5 against repetition
+    llm_structured_temperature: float = 0.1
+    llm_enable_thinking_default: bool = False  # used by invoke_text() only
+    llm_thinking_temperature: float = 0.6
+    llm_thinking_top_p: float = 0.95
+    llm_thinking_top_k: int = 20
+    llm_thinking_min_p: float = 0.0
+    llm_thinking_max_tokens: int = 1024  # reasoning + answer; bounds CPU time
     llm_num_ctx: int = 4096
     llm_n_threads: int = 4
     llm_max_tokens: int = 512  # QA and OCR description answers
