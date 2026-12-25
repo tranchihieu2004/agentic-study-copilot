@@ -13,7 +13,8 @@ from app.llm.model import count_chat_prompt_tokens, count_tokens, get_llm, trunc
 from app.llm.prompts import detect_language, insufficient_context_reply
 from app.retrieval.citations import source_label
 from app.retrieval.context_builder import build_context
-from app.retrieval.rag_qa import answer_with_vector_rag, build_messages, prompt_budget
+from app.nodes.graph import answer_with_vector_rag
+from app.retrieval.rag_qa import build_messages, prompt_budget
 from app.retrieval.vector_retriever import RetrievedChunk
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")

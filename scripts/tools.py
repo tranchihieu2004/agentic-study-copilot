@@ -23,8 +23,8 @@ from app.ingestion.pipeline import ingest_file
 from app.llm.model import get_llm
 from app.llm.prompts import ROUTER_PROMPT
 from app.llm.structured_output import invoke_structured
+from app.nodes.graph import answer_with_vector_rag
 from app.retrieval.citations import source_label
-from app.retrieval.rag_qa import answer_with_vector_rag
 from app.retrieval.vector_retriever import VectorRetriever
 
 
@@ -133,13 +133,13 @@ def cmd_ask(
     res = answer_with_vector_rag(
         query=query, course_id=course_id, top_k=top_k, document_id=document_id
     )
-    print(f"\n=== Sources ({len(res.sources)}) ===")
+    print(f"\n=== Sources consulted ({len(res.sources)}) ===")
     for c in res.sources:
         print(
             f"- {source_label(c.file_name, c.page_number, c.section_path)} "
             f"score={c.score:.3f} type={c.content_type} section={c.section_path}"
         )
-    print(f"\n=== Qwen2.5-7B Answer ({time.perf_counter() - t0:.2f}s) ===")
+    print(f"\n=== Answer ({time.perf_counter() - t0:.2f}s) ===")
     print(res.answer)
 
 

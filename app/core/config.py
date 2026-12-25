@@ -1,6 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
+from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -83,11 +84,13 @@ class Settings(BaseSettings):
 
     @property
     def psycopg_conninfo(self) -> str:
-        """Raw psycopg3 connection string (for LangGraph PostgresSaver)."""
-        return (
-            f"host={self.postgres_host} port={self.postgres_port} "
-            f"dbname={self.postgres_db} user={self.postgres_user} "
-            f"password={self.postgres_password}"
+        """Raw psycopg3 connection string (for LangGraph PostgresSaver), safely quoted."""
+        return make_conninfo(
+            host=self.postgres_host,
+            port=self.postgres_port,
+            dbname=self.postgres_db,
+            user=self.postgres_user,
+            password=self.postgres_password,
         )
 
 

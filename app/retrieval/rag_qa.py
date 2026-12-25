@@ -1,13 +1,13 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from langchain_core.messages import BaseMessage
-from langchain_core.output_parsers import StrOutputParser
 
 from app.core.config import get_settings
-from app.llm.model import count_chat_prompt_tokens, count_tokens, get_llm, truncate_to_tokens
+from app.llm.model import count_chat_prompt_tokens, count_tokens, invoke_text, truncate_to_tokens
 from app.llm.prompts import (
     GENERATOR_PROMPT,
     answer_reminder,
+    empty_answer_reply,
     insufficient_context_reply,
     language_directive,
     sources_heading,
@@ -24,6 +24,8 @@ _CTX_MARGIN = 64
 class RagAnswer:
     answer: str
     sources: list[RetrievedChunk]
+    citations: list[str] = field(default_factory=list)  # empty for a refusal or no answer
+    empty: bool = False  # the model returned no answer text
 
 
 def format_context_with_citations(chunks: list[RetrievedChunk]) -> str:
@@ -45,33 +47,44 @@ def build_messages(query: str, chunks: list[RetrievedChunk]) -> list[BaseMessage
     )
 
 
-def prompt_budget() -> int:
-    """Configured prompt budget, never larger than what n_ctx leaves beside the answer."""
+def prompt_budget(thinking: bool = False) -> int:
+    """Configured prompt budget, never larger than what n_ctx leaves beside the output."""
     settings = get_settings()
+    output_cap = settings.llm_thinking_max_tokens if thinking else settings.llm_max_tokens
     return min(
         settings.rag_prompt_token_budget,
-        settings.llm_num_ctx - settings.llm_max_tokens - _CTX_MARGIN,
+        settings.llm_num_ctx - output_cap - _CTX_MARGIN,
     )
 
 
-def answer_with_vector_rag(
+def retrieve_hits(
     query: str,
     course_id: int | None = None,
-    top_k: int = 4,
     document_id: int | None = None,
-) -> RagAnswer:
-    """Retrieve relevant chunks via pgvector and answer with local Qwen2.5-7B-Instruct."""
-    retriever = VectorRetriever()
-    # Child hits only: parents are expanded below, where the token budget is known
-    hits = retriever.retrieve(
+    top_k: int = 4,
+    retriever: VectorRetriever | None = None,
+) -> list[RetrievedChunk]:
+    """Child hits only: parents are expanded at generation, where the token budget is known."""
+    return (retriever or VectorRetriever()).retrieve(
         query=query,
         top_k=top_k,
         course_id=course_id,
         document_id=document_id,
         expand_parent=False,
     )
+
+
+def generate_answer(
+    query: str,
+    hits: list[RetrievedChunk],
+    *,
+    thinking: bool = False,
+    retriever: VectorRetriever | None = None,
+) -> RagAnswer:
+    """Build the context under the token budget and answer with cited sources."""
     if not hits:
         return RagAnswer(answer=insufficient_context_reply(query), sources=[])
+    retriever = retriever or VectorRetriever()
 
     def prompt_tokens(chunks: list[RetrievedChunk]) -> int:
         return count_chat_prompt_tokens(build_messages(query, chunks))
@@ -83,16 +96,21 @@ def answer_with_vector_rag(
         count_tokens=count_tokens,
         truncate=truncate_to_tokens,
         prompt_tokens=prompt_tokens,
-        budget=prompt_budget(),
+        budget=prompt_budget(thinking),
         chunk_cap=get_settings().rag_chunk_token_cap,
     )
     if not chunks:
         raise ValueError("The question is too long to fit any context in the prompt budget.")
 
-    chain = get_llm(temperature=0.1) | StrOutputParser()
-    text = chain.invoke(build_messages(query, chunks)).strip()
+    # Sampling comes from the config: non-thinking or thinking defaults
+    text, _reasoning = invoke_text(build_messages(query, chunks), thinking=thinking)
+    if not text:
+        return RagAnswer(answer=empty_answer_reply(query), sources=chunks, empty=True)
     # A refusal cites nothing; every other answer must name its sources
-    if text.strip("\"'") != insufficient_context_reply(query):
-        labels = [source_label(c.file_name, c.page_number, c.section_path) for c in chunks]
-        text = ensure_citation(text, labels, sources_heading(query))
-    return RagAnswer(answer=text, sources=chunks)
+    if text.strip("\"'") == insufficient_context_reply(query):
+        return RagAnswer(answer=text, sources=chunks)
+    labels = list(
+        dict.fromkeys(source_label(c.file_name, c.page_number, c.section_path) for c in chunks)
+    )
+    text = ensure_citation(text, labels, sources_heading(query))
+    return RagAnswer(answer=text, sources=chunks, citations=labels)

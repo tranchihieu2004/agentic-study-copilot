@@ -96,6 +96,23 @@ _INSUFFICIENT_REPLIES: dict[Language, str] = {
 }
 
 
+_EMPTY_ANSWER_REPLIES: dict[Language, str] = {
+    "vi": (
+        "Mô hình đã dùng hết giới hạn token mà chưa đưa ra câu trả lời (chế độ suy luận có thể "
+        "tiêu hết giới hạn). Hãy thử lại và tắt chế độ suy luận."
+    ),
+    "en": (
+        "The model produced no answer within its token limit (thinking mode can spend all of "
+        "it on reasoning). Try again with thinking off."
+    ),
+    "zh": "模型在令牌上限内没有生成答案(思考模式可能用尽了上限)。请关闭思考模式后重试。",
+    "other": (
+        "The model produced no answer within its token limit (thinking mode can spend all of "
+        "it on reasoning). Try again with thinking off."
+    ),
+}
+
+
 def ocr_language_directive(ocr_text: str) -> str:
     """Directive for describing OCR text: Vietnamese if clearly so, otherwise English.
 
@@ -124,6 +141,11 @@ def sources_heading(question: str) -> str:
     return _SOURCES_HEADINGS[detect_language(question)]
 
 
+def empty_answer_reply(question: str) -> str:
+    """Zero-LLM reply when generation returned nothing after any reasoning."""
+    return _EMPTY_ANSWER_REPLIES[detect_language(question)]
+
+
 def insufficient_context_reply(question: str) -> str:
     """Zero-LLM reply, in the question's language, when nothing relevant was found."""
     return _INSUFFICIENT_REPLIES[detect_language(question)]
@@ -144,14 +166,28 @@ Return only JSON matching the schema.""",
     ]
 )
 
-GRADER_PROMPT = """Check if the retrieved context is relevant to answer the query.
-Return is_relevant=true if it contains useful facts, otherwise false. Keep reason under 15 words.
-Query: {query}
-Context: {context}"""
+BATCH_GRADER_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            """Select the numbered passages that help answer the question.
+A passage about a different topic is not relevant. Passages may be in another language than the question.
+Return the numbers of the relevant passages, or an empty list if none helps.""",
+        ),
+        ("human", "Question: {query}\n\nPassages:\n{passages}"),
+    ]
+)
 
-REWRITE_PROMPT = """Rewrite the query to be clearer and more specific for Computer Science document retrieval.
-Return only the rewritten query text, no explanation.
-Original query: {query}"""
+REWRITE_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            """Rewrite the question to be clearer and more specific for searching Computer Science documents.
+Keep the same language as the question. Return only the rewritten question.""",
+        ),
+        ("human", "{query}"),
+    ]
+)
 
 GRAPH_EXTRACTOR_PROMPT = """Extract Computer Science concepts and relationships from the text.
 Allowed node types: Course, Lecture, Page/Slide, Concept, Algorithm, DataStructure, Example.

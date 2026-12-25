@@ -9,31 +9,21 @@ Default run is offline (vocab-only load, no inference). `--run-model` benchmarks
 import argparse
 import json
 import time
-from typing import Literal
 
 import llama_cpp
 from langchain_community.chat_models import ChatLlamaCpp
 from langchain_core.messages import HumanMessage, SystemMessage
 from llama_cpp import llama_chat_format
 from llama_cpp.llama_grammar import LlamaGrammar
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from app.core.config import get_settings
 from app.llm.model import get_llm
 from app.llm.prompts import ROUTER_PROMPT
+from app.llm.schemas import BatchGradeOutput, RouterOutput
 from app.llm.structured_output import invoke_structured
 
 MAX_RETRIES = 2
-
-
-class RouterOutput(BaseModel):
-    route: Literal["vector", "graph", "hybrid"]
-    reason: str = Field(max_length=120)
-
-
-class BatchGradeOutput(BaseModel):
-    relevant_ids: list[int] = Field(max_length=8, description="Numbers of relevant passages")
-    reason: str = Field(max_length=120)
 
 
 def build_grammar(schema: type[BaseModel]) -> LlamaGrammar:
