@@ -40,6 +40,8 @@ class Document(Base):
     __tablename__ = "documents"
     __table_args__ = (
         UniqueConstraint("course_id", "file_hash", name="uq_document_course_hash"),
+        # Target of the graph tables' composite foreign keys
+        UniqueConstraint("id", "course_id", name="uq_document_id_course"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

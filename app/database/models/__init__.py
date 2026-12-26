@@ -6,7 +6,15 @@ from app.database.models.document import (
     DocumentPage,
     IngestionMetadata,
 )
-from app.database.models.graph import GraphEdge, GraphNode
+from app.database.models.graph import (
+    GraphBuildWindow,
+    GraphEdge,
+    GraphErDecision,
+    GraphErDecisionDocument,
+    GraphNode,
+    GraphNodeAlias,
+    GraphNodeMention,
+)
 
 __all__ = [
     "Course",
@@ -16,6 +24,11 @@ __all__ = [
     "IngestionMetadata",
     "GraphNode",
     "GraphEdge",
+    "GraphNodeAlias",
+    "GraphNodeMention",
+    "GraphErDecision",
+    "GraphErDecisionDocument",
+    "GraphBuildWindow",
     "Conversation",
     "Message",
 ]

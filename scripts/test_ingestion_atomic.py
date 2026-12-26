@@ -1,4 +1,4 @@
-"""Verify atomic re-ingest, rebuild_vectors headers, and opt-in image description.
+"""Verify atomic re-ingest, graph cleanup, rebuild_vectors headers, and opt-in image description.
 
 Uses a throwaway course in PostgreSQL and removes it afterwards. No LLM and no OCR model needed.
 """
@@ -14,8 +14,17 @@ from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.database.models.document import Chunk, Course, Document
+from app.database.models.graph import (
+    GraphBuildWindow,
+    GraphEdge,
+    GraphErDecision,
+    GraphNode,
+    GraphNodeAlias,
+    GraphNodeMention,
+)
 from app.database.repositories.course_repo import CourseRepository
 from app.database.repositories.document_repo import DocumentRepository
+from app.database.repositories.graph_repo import GraphRepository
 from app.database.session import get_db_session
 from app.ingestion import ocr_processor, pipeline
 from app.ingestion.hash_store import ImageCacheStore
@@ -41,6 +50,38 @@ def _snapshot(document_id: int) -> tuple:
             [(c.id, c.content) for c in chunks],
             pages,
             (meta.status, meta.file_hash, meta.chunks_count),
+        )
+
+
+def _seed_graph(document_id: int) -> None:
+    """A small graph, a merge decision and a checkpoint learned from this document."""
+    with get_db_session() as session:
+        doc = DocumentRepository(session).get_by_id(document_id)
+        repo = GraphRepository(session)
+        nodes = []
+        for name in ("Stack", "LIFO"):
+            node = repo.get_or_create_node(doc.course_id, "concept", name)
+            repo.add_mention(node, document_id, 1, name, "concept")
+            nodes.append(node)
+        repo.add_alias(nodes[0], "ngăn xếp", "translation", document_id)
+        repo.add_edge(
+            doc.course_id, nodes[0].id, nodes[1].id, "has_property",
+            "A stack is a last-in first-out structure.", 0.9, "supported", document_id, 1,
+        )
+        repo.save_er_decision(doc.course_id, "Stack", "LIFO", "DISTINCT", "fake", [document_id])
+        repo.save_window(doc.course_id, document_id, 0, "v0", "0" * 64, "fake", "done", {})
+
+
+def _graph_rows(document_id: int) -> tuple:
+    """Every graph row of the document's course, by id."""
+    with get_db_session() as session:
+        course_id = DocumentRepository(session).get_by_id(document_id).course_id
+        return tuple(
+            sorted(session.scalars(select(model.id).where(model.course_id == course_id)))
+            for model in (
+                GraphNode, GraphEdge, GraphNodeMention,
+                GraphNodeAlias, GraphErDecision, GraphBuildWindow,
+            )
         )
 
 
@@ -83,6 +124,9 @@ def _check_pipeline(tmp: Path) -> None:
     res = pipeline.ingest_file(path, COURSE, "Name A")
     assert res.status == "completed" and res.document_id == doc_id and res.chunks_count > 0
     before = _snapshot(doc_id)
+    _seed_graph(doc_id)
+    graph = _graph_rows(doc_id)
+    assert [len(rows) for rows in graph] == [2, 1, 2, 1, 1, 1], graph
 
     path.write_text(V2, encoding="utf-8")
     for label, target, replacement in [
@@ -93,14 +137,24 @@ def _check_pipeline(tmp: Path) -> None:
         after = _snapshot(doc_id)
         assert after[:3] == before[:3], "old hash, chunks or pages changed"
         assert after[3] == ("failed", before[0], before[3][2])
-        print(f"[2/5] Failure {label}: old hash, chunks and pages preserved")
+        assert _graph_rows(doc_id) == graph, "a failed re-ingest changed the graph"
+        print(f"[2/5] Failure {label}: old hash, chunks, pages and graph preserved")
 
     res = pipeline.ingest_file(path, COURSE, "Name A")
     after = _snapshot(doc_id)
     assert res.status == "completed" and after[0] != before[0]
     assert any("Queue" in text for _, text in after[1])
+    assert not any(_graph_rows(doc_id)), f"stale graph rows: {_graph_rows(doc_id)}"
     assert pipeline.ingest_file(path, COURSE, "Name A").status == "skipped"
-    print("[3/5] Retry replaced the old chunks, then an unchanged file was skipped")
+    print("[3/5] Retry replaced the old chunks and removed the stale graph, then skipped")
+
+    _seed_graph(doc_id)
+    graph, chunk_ids = _graph_rows(doc_id), [i for i, _ in _snapshot(doc_id)[1]]
+    assert pipeline.ingest_file(path, COURSE, "Name A", force=True).status == "completed"
+    assert [i for i, _ in _snapshot(doc_id)[1]] != chunk_ids, "--force did not re-chunk"
+    assert _graph_rows(doc_id) == graph, "--force on identical pages changed the graph"
+    after = _snapshot(doc_id)
+    print("[3b/5] --force with identical page text re-chunked and kept the graph")
 
     with get_db_session() as session:
         DocumentRepository(session).get_ingestion_metadata(doc_id).embedding_model = "old-model"
@@ -118,15 +172,12 @@ def _check_pipeline(tmp: Path) -> None:
     assert res.status == "rebuilt_vectors"
     assert captured and all(t.startswith("passage: [Môn: Name B") for t in captured), captured
     assert _snapshot(doc_id)[1] == after[1]
-    print("[4/5] rebuild_vectors used the display course name and kept the chunks")
+    assert _graph_rows(doc_id) == graph, "rebuild_vectors changed the graph"
+    print("[4/5] rebuild_vectors used the display course name and kept the chunks and graph")
 
 
 def _check_image_description(tmp: Path) -> None:
     calls: list[str] = []
-
-    class _FakeOcr:
-        def predict(self, _path):
-            return [{"rec_texts": ["Binary search tree insert"], "rec_scores": [0.99]}]
 
     def _fake_reply(prompt_value):
         calls.append(prompt_value)
@@ -136,7 +187,7 @@ def _check_image_description(tmp: Path) -> None:
     images = [SavedImage(page_number=1, image_hash="h1", saved_path="x.png", width=200, height=200)]
 
     with (
-        patch.object(ocr_processor, "_get_paddle_ocr", lambda _lang: _FakeOcr()),
+        patch.object(ocr_processor, "_run_ocr", lambda _path: "Binary search tree insert"),
         patch.object(ocr_processor, "get_llm", lambda **_: RunnableLambda(_fake_reply)),
     ):
         ocr_processor.process_images_with_ocr(images, cache_store=store)

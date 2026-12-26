@@ -84,14 +84,18 @@ def main() -> None:
         )
         assert chunk_repo.get_parent_chunk(child).id == parent.id
 
-        n1 = graph_repo.get_or_create_node("Algorithm", "Binary Search")
-        n2 = graph_repo.get_or_create_node("Concept", "O(log n) Time Complexity")
+        n1 = graph_repo.get_or_create_node(course.id, "method", "Binary Search")
+        n2 = graph_repo.get_or_create_node(course.id, "measure", "O(log n) Time Complexity")
+        for node in (n1, n2):
+            graph_repo.add_mention(node, doc.id, 1, node.canonical_name, node.node_type)
         graph_repo.add_edge(
+            course_id=course.id,
             source_node_id=n1.id,
             target_node_id=n2.id,
-            relationship_type="RELATED_TO",
+            relationship_type="has_property",
             evidence="Binary search runs in O(log n) time.",
             confidence=0.95,
+            verification="supported",
             source_document_id=doc.id,
             source_page=1,
         )
@@ -133,11 +137,13 @@ def main() -> None:
             session,
             "confidence=1.5 in graph_edges",
             lambda: graph_repo.add_edge(
+                course_id=course.id,
                 source_node_id=n1.id,
                 target_node_id=n2.id,
-                relationship_type="EXPLAINS",
+                relationship_type="uses",
                 evidence="bad high confidence",
                 confidence=1.5,
+                verification="supported",
                 source_document_id=doc.id,
                 source_page=1,
             ),
@@ -146,11 +152,13 @@ def main() -> None:
             session,
             "confidence=-0.1 in graph_edges",
             lambda: graph_repo.add_edge(
+                course_id=course.id,
                 source_node_id=n1.id,
                 target_node_id=n2.id,
-                relationship_type="SOLVES",
+                relationship_type="addresses",
                 evidence="bad low confidence",
                 confidence=-0.1,
+                verification="supported",
                 source_document_id=doc.id,
                 source_page=1,
             ),

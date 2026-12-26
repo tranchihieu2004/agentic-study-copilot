@@ -6,6 +6,7 @@ from app.database.models.document import Chunk
 from app.database.repositories.chunk_repo import ChunkRepository
 from app.database.repositories.course_repo import CourseRepository
 from app.database.repositories.document_repo import DocumentRepository
+from app.database.repositories.graph_repo import GraphRepository
 from app.database.session import get_db_session
 from app.ingestion.chunker import ChunkDraft, chunk_document
 from app.ingestion.hash_store import compute_file_sha256
@@ -303,6 +304,15 @@ def ingest_file(
                 doc = doc_repo.get_by_id(existing_id)
                 if doc is None:
                     raise RuntimeError(f"Document {existing_id} disappeared during ingestion")
+                # The graph cites page text: keep it only if every page is unchanged
+                # (--force on the same file), since building it takes hours
+                old_pages = [
+                    (p.page_number, p.content_markdown)
+                    for p in doc_repo.get_pages_for_document(doc.id)
+                ]
+                new_pages = [(p.page_number, p.markdown) for p in parsed_doc.pages]
+                if sorted(old_pages) != sorted(new_pages):
+                    GraphRepository(session).remove_document_graph(doc.id)
                 doc_repo.delete_document_contents(doc.id)
                 doc.file_name = path.name
                 doc.file_path = resolved_str
