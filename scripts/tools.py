@@ -1,6 +1,7 @@
-"""CLI & interactive tool to test Phase 1 (DB + LLM) and Phase 2 (File Ingestion + Vector RAG)."""
+"""CLI & interactive tool: DB + LLM checks, ingestion, Vector RAG and graph builds."""
 
 import argparse
+import logging
 import sys
 import time
 from pathlib import Path
@@ -19,8 +20,15 @@ from app.database.repositories.chunk_repo import ChunkRepository
 from app.database.repositories.course_repo import CourseRepository
 from app.database.repositories.document_repo import DocumentRepository
 from app.database.session import get_db_session
+from app.ingestion.graph_builder import (
+    BuildOptions,
+    build_course_graph,
+    format_outcomes,
+    format_plan,
+    load_plans,
+)
 from app.ingestion.pipeline import ingest_file
-from app.llm.model import get_llm
+from app.llm.model import count_tokens_offline, get_llm, use_graph_build_runtime
 from app.llm.prompts import ROUTER_PROMPT
 from app.llm.structured_output import invoke_structured
 from app.nodes.graph import answer_with_vector_rag
@@ -59,8 +67,11 @@ def cmd_ingest(
     course_name: str | None = None,
     force: bool = False,
     describe_images: bool = False,
+    build_graph: bool = False,
 ) -> None:
     """Ingest a specific PDF/DOCX/PPTX/MD file into PostgreSQL + pgvector."""
+    if build_graph:
+        use_graph_build_runtime()  # before --describe-images can load the model
     path = Path(file_path.strip().strip('"').strip("'"))
     print(f"Ingesting: {path} -> course={course_code} (force={force}, describe_images={describe_images})")
     t0 = time.perf_counter()
@@ -93,6 +104,33 @@ def cmd_ingest(
                     f"{c.token_count} tok | parent={c.parent_chunk_id}] "
                     f"sec={c.section_path!r} -> {preview}..."
                 )
+
+    if build_graph and result.document_id is not None:
+        cmd_build_graph(course_code, document_id=result.document_id)
+
+
+def cmd_build_graph(
+    course_code: str,
+    document_id: int | None = None,
+    options: BuildOptions = BuildOptions(),
+    plan_only: bool = False,
+) -> None:
+    """Build the knowledge graph of a course, or with `plan_only` just count the work."""
+    if plan_only:
+        plans = load_plans(course_code, document_id, options, count_tokens_offline)
+        print(format_plan(plans, options))
+        return
+    use_graph_build_runtime()
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("app.ingestion.graph_builder").setLevel(logging.INFO)
+    t0 = time.perf_counter()
+    stats = build_course_graph(course_code, document_id, options)
+    print(
+        f"\nPublished {stats['documents.published']} document(s): "
+        f"{stats['nodes.published']} node(s), {stats['edges.published']} edge(s), "
+        f"{stats['calls.made']} LLM call(s), {time.perf_counter() - t0:.0f}s"
+    )
+    print(format_outcomes(stats))
 
 
 def cmd_ask(
@@ -240,6 +278,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also describe images with Qwen (slow on CPU; add --force for an unchanged file)",
     )
 
+    p_ingest.add_argument(
+        "--build-graph",
+        action="store_true",
+        help="Then build the knowledge graph of this document (hours on CPU)",
+    )
+
+    p_graph = sub.add_parser("build-graph", help="Build the knowledge graph (hours on CPU).")
+    p_graph.add_argument("--course", "-c", required=True, help="Course code")
+    p_graph.add_argument("--doc-id", type=int, default=None, help="Only this document")
+    p_graph.add_argument("--plan", action="store_true", help="Count segments and calls, no LLM")
+    p_graph.add_argument("--resume", action="store_true", help="Reuse checkpointed LLM replies")
+    p_graph.add_argument("--thinking-draft", action="store_true", help="Draft each window first")
+    p_graph.add_argument("--glean-rounds", type=int, choices=(0, 1, 2), default=0)
+    p_graph.add_argument("--no-refine", action="store_true", help="Drop clause-like names")
+    p_graph.add_argument("--no-judge", action="store_true", help="Store edges as unjudged")
+    p_graph.add_argument(
+        "--include-diagrams", action="store_true", help="Take names from diagram OCR text too"
+    )
+
     p_ask = sub.add_parser("ask", help="Ask a question using Vector RAG.")
     p_ask.add_argument("--query", "-q", required=True, help="Question text")
     p_ask.add_argument("--course", "-c", default=None, help="Filter by course code")
@@ -272,6 +329,21 @@ def main() -> None:
             course_name=args.course_name,
             force=args.force,
             describe_images=args.describe_images,
+            build_graph=args.build_graph,
+        )
+    elif args.command == "build-graph":
+        cmd_build_graph(
+            args.course,
+            document_id=args.doc_id,
+            options=BuildOptions(
+                thinking_draft=args.thinking_draft,
+                glean_rounds=args.glean_rounds,
+                refine=not args.no_refine,
+                judge=not args.no_judge,
+                include_diagrams=args.include_diagrams,
+                resume=args.resume,
+            ),
+            plan_only=args.plan,
         )
     elif args.command == "ask":
         cmd_ask(

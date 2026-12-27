@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, create_model
 
 from app.core.config import Settings, get_settings
 from app.llm import model as llm_model
+from app.llm import schemas
 from app.llm.schemas import BatchGradeOutput, RouterOutput
 from app.llm.structured_output import (
     TruncatedOutputError,
@@ -101,6 +102,32 @@ def test_grammars(client: llama_cpp.Llama) -> None:
           grammar is not None and _accepts(client, grammar._grammar, named(LONG_CAP))
           and not _accepts(client, grammar._grammar, named(LONG_CAP + 1)))
     check("a schema is compiled once", _compile_grammar(_LongName, client) is grammar)
+
+
+def test_graph_schemas(client: llama_cpp.Llama) -> None:
+    """A build schema without a grammar would stop a build hours in."""
+    names = tuple(grammar_safe(n) for n in ("Dữ liệu", 'the "curse"', "O(n log n)", "A*"))
+    built = {
+        "names": schemas.names_schema(),
+        "relations": schemas.relations_schema("S1", names),
+        "refinements": schemas.refinements_schema(names),
+        "judge": schemas.JudgeOutput,
+        "merge": schemas.MergeOutput,
+        "description": schemas.DescriptionOutput,
+    }
+    grammars = {key: _compile_grammar(schema, client) for key, schema in built.items()}
+    failed = [key for key, grammar in grammars.items() if grammar is None]
+    check(f"all graph build schemas compile (failed: {failed})", not failed)
+    if failed:
+        return
+    reply = {"relations": [{"segment_tag": "S1", "evidence": "a b", "source": names[0],
+                            "relation": "has_subtype", "target": names[1]}]}
+    check("a relation reply between listed names is generatable",
+          _accepts(client, grammars["relations"]._grammar, json.dumps(reply, ensure_ascii=False)))
+    refined = {"refinements": [{"from": names[0], "term": "x"}]}
+    check("a refinement reply uses the field name 'from'",
+          _accepts(client, grammars["refinements"]._grammar,
+                   json.dumps(refined, ensure_ascii=False)))
 
 
 def test_invocation(client: llama_cpp.Llama) -> None:
@@ -198,6 +225,7 @@ def main() -> None:
         model_path=get_settings().llm_model_path, vocab_only=True, verbose=False
     )
     test_grammars(client)
+    test_graph_schemas(client)
     test_invocation(client)
     test_without_grammar()
     test_existing_hints_unchanged()

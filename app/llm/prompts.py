@@ -113,6 +113,11 @@ _EMPTY_ANSWER_REPLIES: dict[Language, str] = {
 }
 
 
+def drifted_to_chinese(generated: str, source: str) -> bool:
+    """Chinese characters that the source text never had."""
+    return bool(_CJK_RE.search(generated)) and not _CJK_RE.search(source)
+
+
 def ocr_language_directive(ocr_text: str) -> str:
     """Directive for describing OCR text: Vietnamese if clearly so, otherwise English.
 
@@ -189,11 +194,138 @@ Keep the same language as the question. Return only the rewritten question.""",
     ]
 )
 
-GRAPH_EXTRACTOR_PROMPT = """Extract Computer Science concepts and relationships from the text.
-Allowed node types: Course, Lecture, Page/Slide, Concept, Algorithm, DataStructure, Example.
-Allowed relationships: CONTAINS, EXPLAINS, REQUIRES, DEPENDS_ON, IMPLEMENTS, SOLVES, PREVENTS, CONTRASTS_WITH, RELATED_TO.
-Every edge must include short verbatim evidence from the text and confidence (0.0 to 1.0).
-Text: {text}"""
+# --- graph build ------------------------------------------------------------
+# Tested in the Phase 3B spikes on one slide window: rerun the controls after any wording
+# change. Plain strings: slide text is passed as message content, never as a template.
+
+GRAPH_SYSTEM = (
+    "You build a knowledge graph from lecture slides. Use only what the slides state; never "
+    "add outside knowledge. The text may mix Vietnamese and English and may have broken spacing."
+)
+GRAPH_NAMES_TASK = (
+    "List the terms in this one slide segment as short, separate items, never as sentences or "
+    "verb clauses:\n"
+    "- noun phrases and named concepts;\n"
+    "- outcomes, and short properties or attributes;\n"
+    "- acronyms and abbreviations, each as its own item, separate from its full name.\n"
+    "Give the shortest phrase that still means the thing, copied exactly from the segment: do not "
+    "translate or rephrase, and drop lead-in words such as 'gây ra', 'leads to' or 'can be'. Keep "
+    "a negating word ('không', 'not', 'no') together with the term it negates.\n"
+    "Examples from other subjects:\n"
+    "- 'Gây ra ăn mòn kim loại' gives: ăn mòn kim loại\n"
+    "- 'Không cần ánh sáng' gives: Không cần ánh sáng\n"
+    "- 'DNS(Domain Name System) maps names to addresses' gives: DNS | Domain Name System | "
+    "names | addresses\n"
+    "- 'The valve can cause a pressure drop' gives: valve | pressure drop\n"
+    "Add nothing the segment does not say; the context line is only for orientation."
+)
+GRAPH_RELATION_TASK = (
+    "Relation meanings (S = source, T = target):\n"
+    "- has_subtype: T is a kind of S\n"
+    "- has_part: T is a part of S\n"
+    "- has_property: S has the property T\n"
+    "- defined_by: S is defined by T\n"
+    "- prerequisite_of: S must be understood before T\n"
+    "- uses: S uses T\n"
+    "- causes: S causes or can lead to T\n"
+    "- prevents: S prevents T\n"
+    "- addresses: S is used to solve or reduce T\n"
+    "- contrasts_with: S contrasts with T\n"
+    "- trade_off_with: S trades off against T\n"
+    "- measured_by: S is measured by T\n"
+    "- example_of: S is an example of T\n"
+    "- precedes: S happens before T\n"
+    "- applies_to: S is applied to T\n"
+    "- related_to: S is related to T\n\n"
+    "Choosing the type:\n"
+    "- has_subtype: T is a subtype or variant of the category S.\n"
+    "- example_of: S is one concrete instance that illustrates T.\n"
+    "- uses: S employs T as a tool, step or input.\n"
+    "- has_property: only for a short attribute or trait T of S. Never for a method, technique, "
+    "category, problem or outcome.\n"
+    "- causes: use it for outcomes and consequences (S causes or can lead to T).\n"
+    "- For techniques use uses, has_subtype or example_of.\n"
+    "Direction, with examples from other subjects:\n"
+    "- cell division has_subtype mitosis (never: mitosis has_subtype cell division)\n"
+    "- friction causes heat (never: heat causes friction)\n"
+    "- cell has_part mitochondrion (never: mitochondrion has_part cell)\n"
+    "- binary search uses sorted array (never: sorted array uses binary search)\n"
+    "- sorting algorithm has_subtype quicksort (never: sorting algorithm has_property quicksort)\n"
+    "- merge sort example_of divide and conquer\n"
+    "- merge sort has_property stable\n"
+    "Source: the nearest thing the text is actually about, not a broader section heading or a "
+    "sibling. The context line only shows where the segment sits: a hint, not proof of a "
+    "relation."
+    "\n\nList the relations between those entities that the slides state or clearly imply. If "
+    "the slides say something is not the case, do not state it as happening. Return an empty "
+    "list if the segment states no relation between the listed entities; never force one. For "
+    "each give the segment tag, then one contiguous piece copied exactly from that segment "
+    "(never join separate lines), then source, relation and target."
+)
+# How an edge is put to the judge
+GRAPH_CLAIMS = {
+    "is_a": "{s} is a kind of {t}",
+    "part_of": "{s} is a part of {t}",
+    "has_property": "{s} has the property {t}",
+    "defined_by": "{s} is defined by {t}",
+    "prerequisite_of": "{s} must be understood before {t}",
+    "uses": "{s} uses {t}",
+    "causes": "{s} causes or can lead to {t}",
+    "prevents": "{s} prevents {t}",
+    "addresses": "{s} is used to solve or reduce {t}",
+    "contrasts_with": "{s} contrasts with {t}",
+    "trade_off_with": "{s} trades off against {t}",
+    "measured_by": "{s} is measured by {t}",
+    "example_of": "{s} is an example of {t}",
+    "precedes": "{s} happens before {t}",
+    "applies_to": "{s} is applied to {t}",
+    "related_to": "{s} is related to {t}",
+}
+GRAPH_JUDGE_SYSTEM = (
+    "You check one claim against lecture slides. Read the whole source line and the bullets above "
+    "it. Negating words ('không', 'not', 'no', 'without') reverse the meaning. Use only the "
+    "slides.\nDecide in this order:\n"
+    "1. UNSUPPORTED: the slides do not connect the two things, or they deny the claim.\n"
+    "2. WRONG_RELATION: the two are connected, but not by the kind of relation claimed. 'X is a "
+    "kind of Y' needs X to be a subtype of Y: a method or algorithm is never a kind of the data, "
+    "class, object or result it works on or produces.\n"
+    "3. REVERSED: the relation holds only with the two sides swapped. Check which side is the "
+    "subtype, the cause, the part or the user.\n"
+    "4. SUPPORTED: the slides state or clearly imply the claim as written, in that direction."
+)
+GRAPH_MERGE_SYSTEM = (
+    "Decide whether two names from lecture slides mean the same thing. SAME: synonym, "
+    "abbreviation or translation. DISTINCT: different things, even if closely related or "
+    "opposite. UNSURE: the text does not settle it."
+)
+# Not yet tried on the model
+GRAPH_REFINE_TASK = (
+    "The phrases below are clauses, not terms. For each phrase give the short term or terms it "
+    "is about: a noun phrase or named concept, copied exactly from inside that phrase, without "
+    "lead-in words such as 'gây ra', 'leads to' or 'can be'. Keep a negating word ('không', "
+    "'not', 'no') together with the term it negates. Never translate, rephrase or add words. "
+    "Leave a phrase out if it contains no term."
+)
+# Not yet tried on the model
+GRAPH_GLEAN_TASK = (
+    "Some terms may be missing from the list above. List only the missing ones, under the same "
+    "rules. Return an empty list if nothing is missing."
+)
+# Not yet tried on the model
+GRAPH_DRAFT_TASK = (
+    "Analyse these slides for a knowledge graph. Go through every segment and every bullet and "
+    "sub-bullet, Vietnamese and English alike. For each, quote the key phrase exactly as "
+    "written, including negating words, then name the things it mentions (also problems, risks, "
+    "properties and outcomes) and say how each relates to its nearest parent bullet. State only "
+    "what the slides state: add no mechanisms, explanations or examples from your own "
+    "knowledge. Resolve references such as 'this method'. Finish with a short list of entities "
+    "and a short list of relations, keeping Vietnamese terms in Vietnamese."
+)
+# Not yet tried on the model
+GRAPH_DESCRIPTION_SYSTEM = (
+    "Write one short sentence saying what the named term is, using only the slide lines given. "
+    "Never add outside knowledge. Keep technical terms and code unchanged."
+)
 
 GENERATOR_PROMPT = ChatPromptTemplate.from_messages(
     [

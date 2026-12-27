@@ -58,6 +58,10 @@ class GraphRepository:
             )
         )
 
+    def get_node_by_id(self, course_id: int, node_id: int) -> GraphNode | None:
+        node = self.session.get(GraphNode, node_id)
+        return node if node is not None and node.course_id == course_id else None
+
     def find_nodes(self, course_id: int, name: str) -> list[GraphNode]:
         """Exact name or alias matches; several when an alias is ambiguous."""
         key = name_key(name)
@@ -160,6 +164,76 @@ class GraphRepository:
             self.session.add(row)
             self.session.flush()
         return row
+
+    def mark_stale(self, node: GraphNode) -> None:
+        """Forget the description and embedding of a node that gained new text."""
+        node.description = None
+        node.embedding = None
+        self.session.flush()
+
+    def get_entities_outside_document(
+        self, course_id: int, document_id: int
+    ) -> list[tuple[int, str, list[str], GraphNodeMention]]:
+        """(node id, name, aliases, first mention) of nodes that other documents mention."""
+        mentions = self.session.scalars(
+            select(GraphNodeMention)
+            .where(
+                GraphNodeMention.course_id == course_id,
+                GraphNodeMention.source_document_id != document_id,
+            )
+            .order_by(GraphNodeMention.node_id, GraphNodeMention.id)
+        ).all()
+        first: dict[int, GraphNodeMention] = {}
+        for mention in mentions:
+            first.setdefault(mention.node_id, mention)
+        aliases: dict[int, list[str]] = {}
+        for row in self.session.scalars(
+            select(GraphNodeAlias)
+            .where(
+                GraphNodeAlias.course_id == course_id,
+                GraphNodeAlias.source_document_id != document_id,
+            )
+            .order_by(GraphNodeAlias.id)
+        ):
+            aliases.setdefault(row.node_id, []).append(row.alias)
+        nodes = self.session.scalars(
+            select(GraphNode).where(GraphNode.id.in_(first)).order_by(GraphNode.id)
+        )
+        return [
+            (node.id, node.canonical_name, aliases.get(node.id, []), first[node.id])
+            for node in nodes
+        ]
+
+    def get_undescribed_nodes(self, course_id: int) -> list[GraphNode]:
+        stmt = (
+            select(GraphNode)
+            .where(GraphNode.course_id == course_id, GraphNode.embedding.is_(None))
+            .order_by(GraphNode.id)
+        )
+        return list(self.session.scalars(stmt).all())
+
+    def get_node_lines(self, node_id: int, limit: int = 5) -> list[str]:
+        """Source lines that name the node or support one of its edges, without repeats."""
+        mentions = self.session.scalars(
+            select(GraphNodeMention.evidence)
+            .where(GraphNodeMention.node_id == node_id)
+            .order_by(GraphNodeMention.id)
+        )
+        edges = self.session.scalars(
+            select(GraphEdge.evidence)
+            .where(or_(GraphEdge.source_node_id == node_id, GraphEdge.target_node_id == node_id))
+            .order_by(GraphEdge.confidence.desc(), GraphEdge.id)
+        )
+        return list(dict.fromkeys(line for line in [*mentions, *edges] if line))[:limit]
+
+    def set_description(
+        self, node_id: int, description: str | None, embedding: list[float]
+    ) -> None:
+        node = self.session.get(GraphNode, node_id)
+        if node is not None:
+            node.description = description
+            node.embedding = embedding
+            self.session.flush()
 
     # --- edges -------------------------------------------------------------
 
@@ -341,10 +415,13 @@ class GraphRepository:
 
     # --- cleanup -----------------------------------------------------------
 
-    def remove_document_graph(self, document_id: int) -> CleanupStats:
+    def remove_document_graph(
+        self, document_id: int, keep_windows: bool = False
+    ) -> CleanupStats:
         """Remove everything the graph learned from one document.
 
         Call it before the document's text is replaced or the document is deleted.
+        `keep_windows` is for republishing unchanged text: the build checkpoints stay.
         """
         document = self.session.get(Document, document_id)
         if document is None:
@@ -366,7 +443,7 @@ class GraphRepository:
         edges = drop(GraphEdge, GraphEdge.source_document_id)
         mentions = drop(GraphNodeMention, GraphNodeMention.source_document_id)
         aliases = drop(GraphNodeAlias, GraphNodeAlias.source_document_id)
-        windows = drop(GraphBuildWindow, GraphBuildWindow.document_id)
+        windows = 0 if keep_windows else drop(GraphBuildWindow, GraphBuildWindow.document_id)
         drop(GraphErDecisionDocument, GraphErDecisionDocument.document_id)
 
         stats = self.prune_course_graph(document.course_id, touched)

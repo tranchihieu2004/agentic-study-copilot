@@ -40,6 +40,29 @@ ALIAS_KINDS = ("surface", "abbreviation", "translation", "synonym")
 ER_VERDICTS = ("SAME", "DISTINCT", "UNSURE")
 MAX_NAME_CHARS = 255
 
+# What extraction asks for. Not node types: publishing maps each one through ROLE_NODE_TYPES,
+# and the raw role stays in the build checkpoint
+EXTRACTION_ROLES = ("concept", "method", "problem", "outcome", "property", "acronym")
+ROLE_NODE_TYPES = {
+    "concept": "concept",
+    "method": "method",
+    "problem": "problem",
+    "outcome": "concept",
+    "property": "concept",
+    "acronym": "concept",
+}
+# Top-down labels follow reading order (heading first); code swaps them back
+INVERSE_RELATIONS = {"has_subtype": "is_a", "has_part": "part_of"}
+EXTRACTION_RELATIONS = (
+    *(r for r in RELATION_TYPES if r not in INVERSE_RELATIONS.values()),
+    *INVERSE_RELATIONS,
+)
+JUDGE_VERDICTS = ("SUPPORTED", "REVERSED", "WRONG_RELATION", "UNSUPPORTED")
+# Grammar limits. A list that reaches its cap was probably cut, with finish_reason "stop"
+LIST_CAP = 24
+MAX_TERM_CHARS = 140
+MAX_QUOTE_CHARS = 200
+
 # Invisible characters PDF extraction leaves inside words
 _INVISIBLE_RE = re.compile("[\u00ad\u200b-\u200d\u2060\ufeff]")
 # Paired emphasis only: "A*", "2**n" and "__init__" are names, not formatting

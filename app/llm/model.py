@@ -10,7 +10,7 @@ from typing import Any
 from langchain_community.chat_models import ChatLlamaCpp
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage
-from llama_cpp import llama_chat_format
+from llama_cpp import Llama, llama_chat_format
 
 from app.core.config import get_settings
 
@@ -97,6 +97,34 @@ def _load_llm() -> ChatLlamaCpp:
     )
     _install_thinking_switch(llm.client)
     return llm
+
+
+def use_graph_build_runtime() -> None:
+    """Switch this process to the graph build's context and batch size.
+
+    Must run before the model is first loaded.
+    """
+    settings = get_settings()
+    if settings.llm_backend == "api":
+        raise RuntimeError("Graph builds need LLM_BACKEND=llamacpp: the grammar bounds the output")
+    wanted = (settings.graph_llm_num_ctx, settings.graph_llm_n_batch)
+    if (settings.llm_num_ctx, settings.llm_n_batch) == wanted:
+        return
+    if _load_llm.cache_info().currsize:
+        raise RuntimeError("The model is already loaded; start the graph build in a new process")
+    settings.llm_num_ctx, settings.llm_n_batch = wanted
+
+
+@lru_cache(maxsize=1)
+def _load_vocab() -> Llama:
+    return Llama(model_path=get_settings().llm_model_path, vocab_only=True, verbose=False)
+
+
+def count_tokens_offline(text: str) -> int:
+    """`count_tokens` without loading the weights, for planning."""
+    if _is_api():
+        return count_tokens(text)
+    return len(_load_vocab().tokenize(text.encode("utf-8"), add_bos=False, special=False))
 
 
 @lru_cache(maxsize=1)
