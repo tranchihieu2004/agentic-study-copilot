@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     llm_thinking_max_tokens: int = 1024  # reasoning + answer; bounds CPU time
     llm_num_ctx: int = 4096
     llm_n_threads: int = 4
+    llm_n_batch: int = 8  # prompt tokens per decode call; LangChain's default
     llm_max_tokens: int = 512  # QA and OCR description answers
     llm_structured_max_tokens: int = 256  # keeps a malformed-JSON attempt cheap on CPU
 

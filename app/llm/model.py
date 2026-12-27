@@ -91,6 +91,7 @@ def _load_llm() -> ChatLlamaCpp:
         presence_penalty=settings.llm_presence_penalty,
         n_ctx=settings.llm_num_ctx,
         n_threads=settings.llm_n_threads,
+        n_batch=settings.llm_n_batch,
         max_tokens=settings.llm_max_tokens,
         verbose=False,
     )
