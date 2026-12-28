@@ -56,6 +56,12 @@ class Settings(BaseSettings):
     rag_chunk_token_cap: int = 700  # largest parent section expanded in place of its child
     rag_min_score: float | None = None  # E5 cosine similarity cutoff; None = off
 
+    # Grading and answering. "pointwise" costs one LLM call per passage (Phase 3D)
+    rag_grader: Literal["batch", "pointwise"] = "batch"
+    rag_min_passage_score: int = 2  # pointwise scores 0-3; a passage is kept from this one
+    rag_grade_temperature: float = 0.0
+    rag_answer_temperature: float = 0.0  # non-thinking answers from course passages
+
     # Local Embedding & OCR
     embedding_model: str = "intfloat/multilingual-e5-small"
     embedding_dim: int = 384

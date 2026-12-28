@@ -23,6 +23,10 @@ class BatchGradeOutput(BaseModel):
     relevant_ids: list[int] = Field(max_length=8, description="Numbers of relevant passages")
 
 
+class PassageScore(BaseModel):
+    score: Literal[0, 1, 2, 3]
+
+
 # --- graph build -----------------------------------------------------------
 # Class names become titles in the schema shown to the model: the tested prompts include them
 

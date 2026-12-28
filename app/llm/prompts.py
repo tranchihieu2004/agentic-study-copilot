@@ -183,6 +183,22 @@ Return the numbers of the relevant passages, or an empty list if none helps.""",
     ]
 )
 
+# One passage per call. The question comes first so its tokens are reused between passages
+PASSAGE_SCORER_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            """Score how well ONE passage answers the question, using only what the passage says.
+3 = it states the answer.
+2 = it states part of the answer.
+1 = it shares the subject or some words but does not answer.
+0 = it is about something else.
+A question about a method, model or term the passage never mentions scores 0 or 1, even when both are about the same field. The passage may be in another language than the question.""",
+        ),
+        ("human", "Question: {query}\n\nPassage:\n{passage}"),
+    ]
+)
+
 REWRITE_PROMPT = ChatPromptTemplate.from_messages(
     [
         (

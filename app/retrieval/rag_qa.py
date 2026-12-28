@@ -102,8 +102,9 @@ def generate_answer(
     if not chunks:
         raise ValueError("The question is too long to fit any context in the prompt budget.")
 
-    # Sampling comes from the config: non-thinking or thinking defaults
-    text, _reasoning = invoke_text(build_messages(query, chunks), thinking=thinking)
+    # Thinking keeps its own sampling; plain answers from passages are made greedy
+    sampling = {} if thinking else {"temperature": get_settings().rag_answer_temperature}
+    text, _reasoning = invoke_text(build_messages(query, chunks), thinking=thinking, **sampling)
     if not text:
         return RagAnswer(answer=empty_answer_reply(query), sources=chunks, empty=True)
     # A refusal cites nothing; every other answer must name its sources

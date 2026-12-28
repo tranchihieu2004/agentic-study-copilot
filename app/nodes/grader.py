@@ -1,4 +1,4 @@
-"""Batch relevance grading: one structured LLM call for all new hits."""
+"""Relevance grading: one call for all new hits (batch) or one call per hit (pointwise)."""
 
 import logging
 from collections.abc import Callable
@@ -6,7 +6,7 @@ from typing import Any
 
 from langchain_core.messages import BaseMessage
 
-from app.llm.prompts import BATCH_GRADER_PROMPT
+from app.llm.prompts import BATCH_GRADER_PROMPT, PASSAGE_SCORER_PROMPT
 from app.llm.schemas import BatchGradeOutput
 from app.nodes.state import AgentState, ungraded
 
@@ -14,8 +14,10 @@ logger = logging.getLogger(__name__)
 
 MAX_PASSAGES = 8  # BatchGradeOutput.relevant_ids holds at most 8
 PASSAGE_TOKEN_CAP = 200  # bounds the prompt for files with large chunks
+POINTWISE_TOKEN_CAP = 512  # one passage per prompt leaves room to read it whole
 
 Grade = Callable[[list[BaseMessage]], BatchGradeOutput]
+Score = Callable[[list[BaseMessage]], int]
 Truncate = Callable[[str, int], str]
 
 
@@ -44,6 +46,42 @@ def make_grader_node(grade: Grade, truncate: Truncate) -> Callable[[AgentState],
         except Exception as exc:  # fail open: the generator can still refuse
             logger.warning("Grader failed, keeping all passages: %s", exc)
             relevant, error = pending, f"grader_failed: {type(exc).__name__}"
+        return {
+            "graded_documents": relevant,
+            "graded_ids": [*state.get("graded_ids", []), *(d["chunk_id"] for d in pending)],
+            "is_relevant": bool(relevant),
+            "error": error,
+        }
+
+    return grade_documents
+
+
+def make_pointwise_grader_node(
+    score: Score, truncate: Truncate, min_score: int
+) -> Callable[[AgentState], AgentState]:
+    """Score each hit on its own and keep those from `min_score` up, best first."""
+
+    def grade_documents(state: AgentState) -> AgentState:
+        pending = ungraded(state)[:MAX_PASSAGES]
+        scored: list[tuple[int, int, dict[str, Any]]] = []
+        error = None
+        for rank, doc in enumerate(pending):
+            section = f"Section: {doc['section_path']}\n" if doc.get("section_path") else ""
+            messages = PASSAGE_SCORER_PROMPT.format_messages(
+                query=state["query"],
+                passage=truncate(section + doc["content"], POINTWISE_TOKEN_CAP),
+            )
+            try:
+                value = score(messages)
+            except Exception as exc:  # fail open, like the batch grader
+                logger.warning("Scorer failed, keeping passage %d: %s", rank + 1, exc)
+                value, error = min_score, f"grader_failed: {type(exc).__name__}"
+            logger.info("Passage %d (chunk %s) scored %d", rank + 1, doc["chunk_id"], value)
+            scored.append((value, rank, doc))
+        # The context budget is filled in this order, so the best passages go in first
+        relevant = [
+            doc for value, _, doc in sorted(scored, key=lambda s: (-s[0], s[1])) if value >= min_score
+        ]
         return {
             "graded_documents": relevant,
             "graded_ids": [*state.get("graded_ids", []), *(d["chunk_id"] for d in pending)],

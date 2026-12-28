@@ -161,10 +161,15 @@ def test_flow() -> None:
     check("a parent is dropped when its child also matched",
           [h.chunk_id for h in prefer_children(family)] == [1, 2])
 
-    with patch.object(graph_module, "get_llm", lambda: "llm"), patch.object(
+    temperatures: list = []
+    with patch.object(
+        graph_module, "get_llm", lambda temperature=None: temperatures.append(temperature) or "llm"
+    ), patch.object(
         graph_module, "invoke_structured", lambda *a, **k: (a, k)
     ):
         args, kwargs = graph_module._default_grade([])
+    check("the grader asks for the grading temperature",
+          temperatures == [get_settings().rag_grade_temperature])
     check("real grader call: BatchGradeOutput, max_retries=1, max_tokens=256",
           args[1] is BatchGradeOutput and kwargs == {"max_retries": 1, "max_tokens": 256})
 
@@ -265,8 +270,8 @@ def test_generation() -> None:
               and seen.get("max_tokens") == settings.llm_thinking_max_tokens)
         fake.reply = "A stack is LIFO."
         result = rag_qa.generate_answer("What is a stack?", [chunk(1)])
-        check("non-thinking keeps the model's configured temperature (no 0.1 override)",
-              "temperature" not in seen)
+        check("a non-thinking answer uses the RAG answer temperature",
+              seen.get("temperature") == settings.rag_answer_temperature)
         check("an uncited answer gets the source labels",
               result.citations == ["[a.pdf, page 1]"] and result.answer.endswith("[a.pdf, page 1]"))
         fake.reply = insufficient_context_reply("What is a stack?")
@@ -280,6 +285,30 @@ def test_generation() -> None:
               rag_qa.prompt_budget(thinking=True) == 4096 - 3000 - 64
               and rag_qa.prompt_budget() == min(settings.rag_prompt_token_budget,
                                                4096 - settings.llm_max_tokens - 64))
+
+
+def test_pointwise() -> None:
+    fakes = Fakes({"q": [1, 2, 3]}, [])
+    scores = [2, 0, 3]
+    state = fakes.graph(grader="pointwise", score=lambda m: scores.pop(0)).invoke(
+        new_turn("q"), context=GraphContext())
+    check("passages below the threshold are dropped and the best comes first",
+          [d["chunk_id"] for d in state["graded_documents"]] == [3, 1])
+
+    fakes = Fakes({"q": [1, 2]}, [])
+    state = fakes.graph(grader="pointwise", score=lambda m: 1).invoke(
+        new_turn("q"), context=GraphContext())
+    check("when nothing scores high enough the reply is the fixed refusal, with no generation",
+          state["answer"] == insufficient_context_reply("q") and fakes.generated == [])
+
+    def broken(messages):
+        raise ValueError("no score")
+
+    state = Fakes({"q": [1]}, []).graph(grader="pointwise", score=broken).invoke(
+        new_turn("q"), context=GraphContext())
+    check("a failed score keeps the passage and records the failure",
+          [d["chunk_id"] for d in state["graded_documents"]] == [1]
+          and state["error"].startswith("grader_failed"))
 
 
 def test_database_helpers() -> None:
@@ -306,6 +335,7 @@ def main() -> None:
     test_one_shot()
     test_checkpoints()
     test_generation()
+    test_pointwise()
     test_database_helpers()
     if FAILED:
         raise SystemExit(f"{len(FAILED)} check(s) FAILED")
