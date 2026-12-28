@@ -47,9 +47,9 @@ class Settings(BaseSettings):
     # Graph builds only: applied before the model loads, so questions keep the values above
     graph_llm_n_batch: int = 256  # about 2x faster prompt evaluation; replies differ from 8
     graph_llm_num_ctx: int = 8192
-    graph_extractor_version: str = "3b.1"  # bump when extraction changes: drops checkpoints
+    graph_extractor_version: str = "3b.3"  # bump when extraction changes: drops checkpoints
     graph_window_tokens: int = 900  # fixed prefix the edge judge reuses
-    graph_merge_top_k: int = 8  # E5 neighbours offered to the merge judge per new name
+    graph_merge_top_k: int = 8  # E5 neighbours per new name, only with --merge-strategy e5
 
     # RAG prompt budget, measured on the rendered chat prompt
     rag_prompt_token_budget: int = 2500

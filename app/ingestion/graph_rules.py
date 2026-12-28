@@ -2,24 +2,68 @@
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 
-from app.core.graph_schema import INVERSE_RELATIONS, SYMMETRIC_RELATIONS, display_name, name_key
+from app.core.graph_schema import (
+    INVERSE_RELATIONS,
+    MAX_TERM_CHARS,
+    SYMMETRIC_RELATIONS,
+    display_name,
+    name_key,
+)
 
 # Longer "terms" are sentences; an outcome is already a clause from three words up
 MAX_TERM_WORDS = 7
 MAX_OUTCOME_WORDS = 2
 # Names whose negation differs are opposites: never merged, and a refined term must keep it
 _NEGATION_RE = re.compile(r"(?<!\w)(không|chưa|not|no|without|never)(?!\w)", re.IGNORECASE)
+# Section labels that organise a slide and name no concept: never an entity or an
+# endpoint. Only a whole label matches, so "Resampling", "Deadlock" or "hàm mục tiêu" stay.
+STRUCTURAL_LABELS = frozenset({
+    "overview", "summary", "introduction", "conclusion", "objectives", "example", "examples",
+    "causes", "consequences", "definition",
+    "tổng quan", "tóm tắt", "giới thiệu", "kết luận", "mục tiêu", "ví dụ", "nguyên nhân",
+    "hậu quả", "khái niệm", "định nghĩa",
+    "comparison", "compare", "references", "so sánh", "tổng kết", "mục lục",
+})
+# "3. Tổng quan", "II) Summary", "Ví dụ (tt)" are the same labels
+_LABEL_NUMBER_RE = re.compile(r"^(?:\d+(?:\.\d+)*[.)]?|[IVX]+[.)])\s+")
+_LABEL_CONTINUED_RE = re.compile(r"\s*\((?:tt|tiếp|tiếp theo|cont\.?|continued)\)$", re.IGNORECASE)
 # URLs, bare page numbers, OCR block headers and comments carry no statement
 _NOISE_RE = re.compile(r"^\s*(https?://.*|\d+|\[Mô tả sơ đồ từ ảnh .*\]:|<!--.*-->|-{3,})\s*$")
+# Filler that names nothing on its own. Never filtered by length: "A*", "C", "lá" are terms
+GENERIC_NOISE = frozenset({
+    "model", "layer", "parameter", "mô hình", "tầng", "tham số", "hạn chế",
+    "vd", "v.v.", "eg", "e.g.", "ie", "i.e.",
+})
+_URL_OR_MAIL_RE = re.compile(r"^(?:https?://|www\.)|[\w.+-]+@[\w-]+\.\w")
+_DATE_RE = re.compile(r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}")
+_OPERATOR_RE = re.compile(r"[+\-*/%=<>!&|^~?:]{2,3}")  # "++", "&&", "!="
+_NUMERIC_RE = re.compile(r"[\d.,\s+\-*/=<>()×%]+|x")
+_ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*\s*(?:\[[^\]]*\])?\s*[+\-*/]?=")
+_COUNT_RE = re.compile(
+    r"\d+(?:[.,]\d+)?\s*(?:lớp|tầng|nơ\s*ron|layers?|classes?|neurons?)(?:\s+duy\s+nhất)?"
+)
+# "x1", "wj": a subscripted variable, not a two-letter word such as "in"
+_SUBSCRIPT_RE = re.compile(r"[a-zŷα-ω]\d|[wxyzŷ][ijkmnt]")
+_VARIABLE_LIST_RE = re.compile(
+    r"[a-zA-Z0-9ŷα-ω_]{1,3}(?:\s*,\s*(?:…|\.\.\.|[a-zA-Z0-9ŷα-ω_]{1,3}))+"
+)
+_MARKUP_LEFTOVER_RE = re.compile(r"<br\s*/?>|<!--|-->")  # text pulled out of a picture
+_DOTTED_PRODUCT_RE = re.compile(r"\.(?:js|net)$", re.IGNORECASE)  # "Node.js", "ASP.NET"
 _PAREN_RE = re.compile(r"\(([^()\n]{1,200})\)")
 _WHOLE_PAREN_RE = re.compile(r"^[^()]*[^()\s]\s*\([^()]+\)$")
 # A space before "(" separates two names; "f(x)" and "O(n)" stay whole
 _TWO_NAMES_RE = re.compile(r"^([^()]*[^()\s])\s+\(([^()]+)\)$")
 _LIST_ITEM_RE = re.compile(r"^([ \t]*)((?:[-–•*+◆▪‣]|\d+[.)])+)[ \t]*(.*)$")
-_CRUMB_BULLET_RE = re.compile(r"^[–-][ \t]*([^◆:\n]+)", re.MULTILINE)
+# Glyphs slide decks use only for a level below the dash
+_SUB_BULLETS = "◆▪‣"
+# Words that may stand between a negator and what it negates: "không thể", "not be a"
+_NEGATION_FILLERS = frozenset(
+    "a an the any be been being bị được làm gây phải có thể còn hề bao giờ".split()
+)
 
 CONFIDENCE = {"supported": 0.9, "supported_fuzzy": 0.7, "supported_flip": 0.6, "unjudged": 0.4}
 _FLIP_ALWAYS = ("REVERSED", "UNSUPPORTED")
@@ -45,8 +89,79 @@ def contains(text: str, name: str) -> bool:
     return bool(needle) and needle in squash(text)
 
 
-def negators(text: str) -> set[str]:
-    return {m.lower() for m in _NEGATION_RE.findall(unicodedata.normalize("NFC", text))}
+# --- people named as authors ---------------------------------------------------
+
+# "TS. Nguyễn Văn A" style titles; the dot or a space is required, or "GSM" would be "GS"
+_TITLE = r"(?<!\w)(?:PGS|GS|TS|ThS)(?:\.[ \t]*|[ \t]+)(?:TS\.?[ \t]*)?"
+_TITLED_RE = re.compile(_TITLE + r"((?:[A-ZĐ][\wÀ-ỹ]*[ \t]+){1,4}[A-ZĐ][\wÀ-ỹ]*)")
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.\w+")
+_MARKUP_RE = re.compile(r"[*_#`>|]+")
+_FAMILY_NAMES = frozenset(
+    "Nguyễn Trần Lê Phạm Huỳnh Hoàng Phan Vũ Võ Đặng Bùi Đỗ Hồ Ngô Dương Lý Trương Đinh Lâm".split()
+)
+_BYLINE_PAGES = 3  # a "title - Name" header repeated this often names the author
+
+
+def _looks_like_name(text: str) -> bool:
+    words = text.split()
+    return 2 <= len(words) <= 5 and all(w[0].isupper() for w in words)
+
+
+def person_keys(texts: Iterable[str]) -> set[str]:
+    """Squashed names of the people the course pages name as authors.
+
+    A name follows a title, stands before an e-mail on its line or the line above, or
+    ends a header repeated across pages.
+    """
+    found: set[str] = set()
+    bylines: Counter[str] = Counter()
+    for text in texts:
+        lines = [ln.strip() for ln in _MARKUP_RE.sub(" ", text).split("\n") if ln.strip()]
+        tails = {re.split(r" [-–] ", ln)[-1].strip() for ln in lines if re.search(r" [-–] ", ln)}
+        bylines.update(t for t in tails if _looks_like_name(t) and t.split()[0] in _FAMILY_NAMES)
+        for index, line in enumerate(lines):
+            found.update(squash(name) for name in _TITLED_RE.findall(line))
+            if mail := _EMAIL_RE.search(line):
+                before = line[: mail.start()].strip(" -–•,:()")
+                name = before or (lines[index - 1] if index else "")
+                if _looks_like_name(name):
+                    found.add(squash(name))
+    found.update(squash(name) for name, count in bylines.items() if count >= _BYLINE_PAGES)
+    return found
+
+
+def is_person(name: str, people: set[str]) -> bool:
+    return bool(_TITLED_RE.fullmatch(name)) or squash(name) in people
+
+
+def is_negated(text: str) -> bool:
+    """One flag for every language: "không trưng dụng" and "no preemption" agree."""
+    return bool(_NEGATION_RE.search(unicodedata.normalize("NFC", text)))
+
+
+def negation_lost(phrase: str, term: str) -> bool:
+    """Whether `term`, cut out of `phrase`, leaves behind the negator that governs it.
+
+    "không mất thông tin" -> "mất thông tin" loses it; "Starvation is not a
+    deadlock" -> "Starvation" does not. A term that cannot be located by words in a
+    negated phrase counts as lost.
+    """
+    if not is_negated(phrase) or is_negated(term):
+        return False
+    words, wanted = (
+        re.findall(r"\w+", unicodedata.normalize("NFC", text).lower()) for text in (phrase, term)
+    )
+    starts = [
+        i for i in range(len(words) - len(wanted) + 1) if words[i : i + len(wanted)] == wanted
+    ]
+
+    def governed(start: int) -> bool:
+        before = start - 1
+        while before >= 0 and words[before] in _NEGATION_FILLERS:
+            before -= 1
+        return before >= 0 and is_negated(words[before])
+
+    return not starts or any(governed(start) for start in starts)
 
 
 def split_lines(text: str) -> tuple[str, str] | None:
@@ -64,30 +179,74 @@ def heading_names(section_path: str | None) -> list[str]:
     return [p for p in parts if p]
 
 
+def is_structural_label(name: str) -> bool:
+    label = _LABEL_NUMBER_RE.sub("", display_name(name).rstrip(" :."))
+    label = " ".join(_LABEL_CONTINUED_RE.sub("", label).rstrip(" :.").split())
+    return label.lower() in STRUCTURAL_LABELS
+
+
+def classify_term(name: str) -> str:
+    """"term", "code" (kept in the checkpoint, never a node) or "noise"."""
+    text = display_name(name).rstrip(" :,")
+    low = text.lower()
+    if not text or low in GENERIC_NOISE or _URL_OR_MAIL_RE.search(low):
+        return "noise"
+    if _MARKUP_LEFTOVER_RE.search(low):
+        return "noise"
+    if _OPERATOR_RE.fullmatch(text):
+        return "code"
+    if _DATE_RE.fullmatch(text) or _NUMERIC_RE.fullmatch(text) or _COUNT_RE.fullmatch(low):
+        return "noise"
+    if _SUBSCRIPT_RE.fullmatch(text) or _VARIABLE_LIST_RE.fullmatch(text):
+        return "noise"
+    if _ASSIGNMENT_RE.search(text):
+        return "code"
+    # A single token with "_" or "." is an identifier or a path: "train_data", "tf.matmul"
+    if " " not in text and ("_" in text or "." in text.rstrip(".")):
+        return "term" if _DOTTED_PRODUCT_RE.search(text) else "code"
+    return "term"
+
+
+def endpoint_names(section_path: str | None, text: str) -> list[str]:
+    """Headings and list head a segment's relations may use besides its terms."""
+    names = heading_names(section_path)
+    if head := list_head(text):
+        names.append(head)
+    return [
+        n for n in names
+        if len(n) <= MAX_TERM_CHARS and not is_structural_label(n) and classify_term(n) == "term"
+    ]
+
+
 def breadcrumb(section_path: str | None, text: str) -> str:
-    """Orientation line of a segment prompt: nearest heading and first dash bullet."""
+    """Orientation line of a segment prompt: nearest heading and the list head, if any."""
     headings = heading_names(section_path)
     heading = headings[-1] if headings else ""
-    bullet = _CRUMB_BULLET_RE.search(text)
-    return f"[## {heading} > – {bullet[1].strip()}]" if bullet else f"[## {heading}]"
+    head = list_head(text)
+    return f"[## {heading} > – {head}]" if head else f"[## {heading}]"
 
 
 def list_head(text: str) -> str | None:
-    """The list item a segment opens with, when it introduces what follows.
+    """The list item a segment opens with, only when it is structurally a parent.
 
-    The first of several sibling items is not a head: it needs a colon or sub-items.
+    It is one when it is a bare label ("Hậu quả:") or owns sub-items: deeper
+    indented, or marked with a sub-bullet glyph. "Stack: LIFO" followed by
+    "Queue: FIFO" are siblings.
     """
     lines = [ln for ln in text.split("\n") if ln.strip() and not ln.lstrip().startswith("#")]
     if not lines or not (first := _LIST_ITEM_RE.match(lines[0])):
         return None
     indent, marker, rest = first.groups()
-    head = display_name(re.split(r"[◆:]", rest, maxsplit=1)[0]).strip()
+    head = display_name(re.split(rf"[{_SUB_BULLETS}:]", rest, maxsplit=1)[0]).strip()
     if not head or len(head.split()) > MAX_TERM_WORDS:
         return None
-    if re.search(r"[◆:]", rest):
+    if re.search(rf"[{_SUB_BULLETS}]", rest) or display_name(rest).endswith(":"):
         return head
     following = _LIST_ITEM_RE.match(lines[1]) if len(lines) > 1 else None
-    if following and (len(following[1]) > len(indent) or following[2] != marker):
+    if following and (
+        len(following[1]) > len(indent)
+        or (following[2][0] in _SUB_BULLETS and marker[0] not in _SUB_BULLETS)
+    ):
         return head
     return None
 
@@ -170,6 +329,9 @@ class TaggedTerms:
     ungrounded: list[str] = field(default_factory=list)  # not on the slide: excluded
     acronyms: list[tuple[str, str]] = field(default_factory=list)  # (long, short)
     pairs: list[tuple[str, str]] = field(default_factory=list)  # "A (B)": ask the merge judge
+    structural: list[str] = field(default_factory=list)  # section labels: excluded
+    code: list[str] = field(default_factory=list)  # identifiers and statements: excluded
+    noise: list[str] = field(default_factory=list)  # variables, counts, filler: excluded
 
 
 def tag_terms(raw: Iterable[tuple[str, str]], segment_text: str) -> TaggedTerms:
@@ -194,8 +356,18 @@ def tag_terms(raw: Iterable[tuple[str, str]], segment_text: str) -> TaggedTerms:
             if not part or (key := name_key(part)) in seen:
                 continue
             seen.add(key)
-            target = result.flagged if is_clause(part, role) else result.accepted
-            target.append({"name": part, "role": role})
+            if is_structural_label(part):
+                result.structural.append(part)
+                continue
+            # A long phrase goes to refinement first: the terms inside it are judged there
+            if is_clause(part, role):
+                result.flagged.append({"name": part, "role": role})
+                continue
+            kind = classify_term(part)
+            if kind == "term":
+                result.accepted.append({"name": part.rstrip(" :,"), "role": role})
+            else:
+                (result.code if kind == "code" else result.noise).append(part)
     return result
 
 
@@ -220,8 +392,12 @@ def check_refinements(
             why = "not inside the phrase"
         elif squash(term) == squash(origin["name"]) or len(term.split()) > MAX_TERM_WORDS:
             why = "still a clause"
-        elif not negators(origin["name"]) <= negators(term):
+        elif negation_lost(origin["name"], term):
             why = "negating word lost"
+        elif is_structural_label(term):
+            why = "section label"
+        elif (kind := classify_term(term)) != "term":
+            why = kind
         else:
             refined.add(squash(origin["name"]))
             accepted.append({"name": term, "role": origin["role"], "from": origin["name"]})
@@ -342,13 +518,48 @@ def _spells(short: str, long: str) -> bool:
     return _is_short_form(short) and _long_form(short, long) == long
 
 
+def linked_pairs(
+    texts: Iterable[str], forms: Sequence[Collection[str]]
+) -> list[tuple[int, int]]:
+    """Pairs of names the text itself links as "A (B)", in reading order.
+
+    `forms[i]` are the spellings of item i. A is the longest known name ending right
+    before the bracket and B is all of its content. Sharing a sentence is no link.
+    Opposite negations never pair.
+    """
+
+    def plain(text: str) -> str:
+        return " ".join(display_name(text).lower().split())
+
+    spellings = [{plain(f) for f in group} - {""} for group in forms]
+    negated = [is_negated(next(iter(group), "")) for group in forms]
+    found: list[tuple[int, int]] = []
+    for text in texts:
+        for match in _PAREN_RE.finditer(text):
+            inner = plain(match[1])
+            before = plain(text[text.rfind("\n", 0, match.start()) + 1 : match.start()])
+            left: list[tuple[int, int]] = []  # (length, item) of names ending at the bracket
+            for item, group in enumerate(spellings):
+                for spelling in group:
+                    at = len(before) - len(spelling)
+                    if before.endswith(spelling) and (at == 0 or not before[at - 1].isalnum()):
+                        left.append((len(spelling), item))
+            if not left:
+                continue
+            a = max(left)[1]
+            for b, group in enumerate(spellings):
+                if b != a and inner in group and negated[a] == negated[b]:
+                    found.append((min(a, b), max(a, b)))
+    return list(dict.fromkeys(found))
+
+
 def merge_candidates(
     names: Sequence[str],
     similarity: Sequence[Sequence[float]],
     new: Collection[int],
     top_k: int,
 ) -> list[tuple[int, int]]:
-    """Pairs worth asking the merge judge about, most likely first. Nothing here merges.
+    """Extra pairs for the opt-in "e5" strategy, most likely first. Nothing here merges.
 
     Union of equal keys without spaces, acronym expansions, shared words and the E5
     nearest neighbours. Every pair has a `new` name; opposite negations never pair.
@@ -357,7 +568,7 @@ def merge_candidates(
     words = [set(name_key(n).split()) for n in names]
 
     def add(a: int, b: int, rank: int) -> None:
-        if a == b or negators(names[a]) != negators(names[b]):
+        if a == b or is_negated(names[a]) != is_negated(names[b]):
             return
         pair = (min(a, b), max(a, b))
         order = (rank, -similarity[a][b])

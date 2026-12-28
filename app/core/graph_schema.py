@@ -77,9 +77,30 @@ def display_name(text: str) -> str:
     return " ".join(text.split())
 
 
-def name_key(text: str) -> str:
-    """Identity of a node or alias within a course. Vietnamese diacritics are kept."""
+# "hoá" and "hóa" are one syllable typed two ways. Only an open "oa", "oe" or "uy" differs:
+# "toán" is written one way, and the "u" of "qu" never takes the tone
+_TONE_MARKS = ("\u0300", "\u0301", "\u0309", "\u0303", "\u0323")
+_TONE_PLACEMENT = {
+    first + unicodedata.normalize("NFC", second + tone):
+        unicodedata.normalize("NFC", first + tone) + second
+    for first, second in (("o", "a"), ("o", "e"), ("u", "y"))
+    for tone in _TONE_MARKS
+}
+_LATE_TONE_RE = re.compile(rf"(?<!q)(?:{'|'.join(_TONE_PLACEMENT)})(?!\w)")
+
+
+def fold_text(text: str) -> str:
+    """Lowercase NFC display text with one tone placement. Punctuation is kept."""
     key = unicodedata.normalize("NFC", display_name(text).lower())
+    return _LATE_TONE_RE.sub(lambda m: _TONE_PLACEMENT[m[0]], key)
+
+
+def name_key(text: str) -> str:
+    """Identity of a node or alias within a course. Vietnamese diacritics are kept.
+
+    Punctuation is part of a name: "C", "C++", "C#" and "int[][]" stay apart.
+    """
+    key = fold_text(text)
     if not key:
         raise ValueError("A graph name cannot be empty")
     if len(key) > MAX_NAME_CHARS:

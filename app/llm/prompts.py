@@ -298,13 +298,28 @@ GRAPH_MERGE_SYSTEM = (
     "abbreviation or translation. DISTINCT: different things, even if closely related or "
     "opposite. UNSURE: the text does not settle it."
 )
-# Not yet tried on the model
+# Examples come from unrelated subjects on purpose: never use course vocabulary here
 GRAPH_REFINE_TASK = (
-    "The phrases below are clauses, not terms. For each phrase give the short term or terms it "
-    "is about: a noun phrase or named concept, copied exactly from inside that phrase, without "
-    "lead-in words such as 'gây ra', 'leads to' or 'can be'. Keep a negating word ('không', "
-    "'not', 'no') together with the term it negates. Never translate, rephrase or add words. "
-    "Leave a phrase out if it contains no term."
+    "Each phrase above is a clause or a sentence, not a term. For each phrase, pull out the terms "
+    "named inside it: what a reader would look up in an index, such as a noun phrase, a named "
+    "concept, a method or an algorithm.\n"
+    "- A phrase can hold no term, one term or several: write one item for each term, with the "
+    "same from.\n"
+    "- A term is at most 5 words, copied exactly as one unbroken piece of that phrase. Never give "
+    "back the whole phrase.\n"
+    "- Leave out the verbs, conditions and lead-in words around a term. Keep a negating word "
+    "('không', 'not', 'no') together with the term it negates.\n"
+    "- Never translate, rephrase or add words.\n"
+    "Examples from other subjects:\n"
+    "- 'Gây ra hiện tượng ăn mòn điện hóa trên bề mặt kim loại' gives: ăn mòn điện hóa | bề mặt "
+    "kim loại\n"
+    "- 'Relies on the Doppler effect to estimate how fast a galaxy moves' gives: Doppler effect | "
+    "galaxy\n"
+    "- 'Photosynthesis is not the same as cellular respiration' gives: Photosynthesis | cellular "
+    "respiration\n"
+    "- 'Dùng phương pháp Bessemer để luyện thép từ gang lỏng' gives: phương pháp Bessemer | thép "
+    "| gang lỏng\n"
+    "- 'Takes much longer than expected' gives nothing."
 )
 # Not yet tried on the model
 GRAPH_GLEAN_TASK = (

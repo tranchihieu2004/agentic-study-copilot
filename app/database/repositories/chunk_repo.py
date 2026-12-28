@@ -82,6 +82,25 @@ class ChunkRepository:
         )
         return list(self.session.scalars(stmt).all())
 
+    def get_searchable_chunks(
+        self, course_id: int, document_id: int | None = None
+    ) -> list[tuple[Chunk, str, list[str]]]:
+        """Every embedded chunk of a course as (Chunk, file_name, image_paths)."""
+        stmt = (
+            select(Chunk, Document.file_name, DocumentPage.image_paths)
+            .join(Document, Chunk.document_id == Document.id)
+            .outerjoin(
+                DocumentPage,
+                (DocumentPage.document_id == Chunk.document_id)
+                & (DocumentPage.page_number == Chunk.page_number),
+            )
+            .where(Chunk.course_id == course_id, Chunk.embedding.is_not(None))
+            .order_by(Chunk.document_id, Chunk.chunk_index)
+        )
+        if document_id is not None:
+            stmt = stmt.where(Chunk.document_id == document_id)
+        return [(row[0], str(row[1]), list(row[2] or [])) for row in self.session.execute(stmt)]
+
     def _tune_filtered_search(self) -> None:
         """Stop WHERE filters from starving the HNSW scan; SET LOCAL ends with the transaction."""
         version = self.session.scalar(

@@ -1,5 +1,5 @@
 import logging
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
@@ -77,6 +77,30 @@ class GraphRepository:
             .order_by(GraphNode.id)
         )
         return list(self.session.scalars(stmt).all())
+
+    def list_entity_pages(
+        self, course_id: int
+    ) -> list[tuple[GraphNode, list[str], set[tuple[int, int]]]]:
+        """Every node of a course with its aliases and the (document_id, page) it was seen on."""
+        aliases: dict[int, list[str]] = defaultdict(list)
+        for node_id, alias in self.session.execute(
+            select(GraphNodeAlias.node_id, GraphNodeAlias.alias)
+            .where(GraphNodeAlias.course_id == course_id)
+        ):
+            aliases[node_id].append(alias)
+        pages: dict[int, set[tuple[int, int]]] = defaultdict(set)
+        for node_id, document_id, page in self.session.execute(
+            select(
+                GraphNodeMention.node_id,
+                GraphNodeMention.source_document_id,
+                GraphNodeMention.source_page,
+            ).where(GraphNodeMention.course_id == course_id)
+        ):
+            pages[node_id].add((document_id, page))
+        nodes = self.session.scalars(
+            select(GraphNode).where(GraphNode.course_id == course_id).order_by(GraphNode.id)
+        )
+        return [(node, aliases.get(node.id, []), pages.get(node.id, set())) for node in nodes]
 
     def get_or_create_node(
         self,

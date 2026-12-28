@@ -9,6 +9,7 @@ from app.core.graph_schema import (
     RELATION_TYPES,
     ROLE_NODE_TYPES,
     SYMMETRIC_RELATIONS,
+    name_key,
 )
 from app.ingestion import graph_rules as rules
 from app.llm import prompts
@@ -103,26 +104,68 @@ def test_terms() -> None:
 def test_refinements() -> None:
     flagged = [
         {"name": "Mất thông tin đáng giá", "role": "outcome"},
-        {"name": "có thể không giữ được phân bố ban đầu", "role": "concept"},
+        {"name": "Starvation is not a deadlock", "role": "outcome"},
+        {"name": "Mô hình không bị overfitting nữa", "role": "concept"},
         {"name": "Gây ra lỗi tràn bộ đệm", "role": "outcome"},
     ]
     accepted, rejected, unrefined = rules.check_refinements(flagged, [
         ("Mất thông tin đáng giá", "Mất  thông tin"),
         ("Mất thông tin đáng giá", "information loss"),
         ("Mất thông tin đáng giá", "Mất thông tin đáng giá"),
-        ("có thể không giữ được phân bố ban đầu", "phân bố ban đầu"),
+        ("Starvation is not a deadlock", "starvation"),
+        ("Starvation is not a deadlock", "deadlock"),
+        ("Mô hình không bị overfitting nữa", "overfitting"),
+        ("Mô hình không bị overfitting nữa", "không bị overfitting"),
         ("không có trong danh sách", "danh sách"),
     ])
-    check("only a term grounded inside its own phrase is accepted, keeping the role",
-          [(t["name"], t["role"], t["from"]) for t in accepted]
-          == [("Mất thông tin", "outcome", "Mất thông tin đáng giá")])
+    check("several terms per phrase are kept when grounded, with the phrase's role",
+          [(t["name"], t["role"]) for t in accepted] == [
+              ("Mất thông tin", "outcome"), ("starvation", "outcome"),
+              ("không bị overfitting", "concept")])
     check("inventions, unchanged clauses, lost negations and unknown phrases are rejected",
           [r["why"] for r in rejected] == [
-              "not inside the phrase", "still a clause", "negating word lost", "unknown phrase"])
+              "not inside the phrase", "still a clause", "negating word lost",
+              "negating word lost", "unknown phrase"])
     check("a phrase without an accepted term stays excluded",
-          unrefined == ["có thể không giữ được phân bố ban đầu", "Gây ra lỗi tràn bộ đệm"])
-    check("a term that keeps the negation is accepted", rules.check_refinements(
-        flagged[1:2], [(flagged[1]["name"], "không giữ được phân bố")])[1] == [])
+          unrefined == ["Gây ra lỗi tràn bộ đệm"])
+
+
+def test_negation() -> None:
+    check("negation is one flag across languages",
+          rules.is_negated("Không trưng dụng") and rules.is_negated("No preemption")
+          and rules.is_negated(unicodedata.normalize("NFD", "không mất"))
+          and not rules.is_negated("Mutual exclusion") and not rules.is_negated("notation"))
+    lost = [("không mất thông tin", "mất thông tin"), ("Không thể mất dữ liệu", "mất dữ liệu"),
+            ("It is not a deadlock", "deadlock"),
+            ("Mô hình không bị overfitting", "overfitting")]
+    kept = [("Starvation is not a deadlock", "Starvation"), ("does not lose data", "not lose data"),
+            ("không giữ được phân bố ban đầu", "phân bố ban đầu"), ("Mất thông tin", "thông tin")]
+    check("a term directly governed by a negator may not drop it",
+          all(rules.negation_lost(p, t) for p, t in lost))
+    check("a negation elsewhere in the clause does not reject a term",
+          not any(rules.negation_lost(p, t) for p, t in kept))
+
+
+def test_structural_labels() -> None:
+    labels = ["Hậu quả", "HẬU QUẢ:", unicodedata.normalize("NFD", "Nguyên nhân"), "**Khái niệm**",
+              "3. Tổng quan", "II) Summary", "2.1 Ví dụ (tt)", "Introduction", "Examples"]
+    concepts = ["Resampling", "Deadlock", "Hậu quả của deadlock", "hàm mục tiêu",
+                "Root causes analysis", "Ngăn ngừa bế tắc", "Cách xử lý"]
+    check("section labels are recognised as whole labels, numbered or continued",
+          all(map(rules.is_structural_label, labels)))
+    check("concept headings and longer phrases are not section labels",
+          not any(map(rules.is_structural_label, concepts)))
+    check("a '## Hậu quả' heading is not an endpoint, the concept above it is",
+          rules.endpoint_names("Deadlock > Hậu quả", "## Hậu quả\n\n- chờ đợi") == ["Deadlock"])
+    check("'## Resampling' and '## Deadlock' stay endpoints",
+          rules.endpoint_names("Resampling", "## Resampling") == ["Resampling"]
+          and rules.endpoint_names("Deadlock", "## Deadlock") == ["Deadlock"])
+    check("a structural list head is not an endpoint either",
+          rules.endpoint_names("Deadlock", "- Hậu quả:\n- lãng phí") == ["Deadlock"])
+    terms = rules.tag_terms([("Hậu quả", "outcome"), ("lãng phí", "property")],
+                            "## Hậu quả\n\n- lãng phí")
+    check("a section label from the names pass is excluded and recorded",
+          [t["name"] for t in terms.accepted] == ["lãng phí"] and terms.structural == ["Hậu quả"])
 
 
 def test_heads_and_support() -> None:
@@ -135,9 +178,18 @@ def test_heads_and_support() -> None:
     check("the first of flat siblings is not a head",
           rules.list_head("- Stack\n- Queue\n- Tree") is None
           and rules.list_head("plain prose line") is None)
-    check("the breadcrumb is the last heading and the first dash bullet",
+    check("a bare label owning indented children is a head",
+          rules.list_head("## Ch\n\n- Hậu quả:\n   - lãng phí\n   - chờ đợi") == "Hậu quả"
+          and rules.list_head("- Hậu quả:\n- lãng phí") == "Hậu quả")
+    check("'Term: definition' siblings have no head",
+          rules.list_head("- Stack: LIFO\n- Queue: FIFO") is None
+          and rules.list_head("## H\n\n- Loại trừ (Mutual exclusion): một\n- Chờ: hai") is None)
+    check("a definition that owns indented children is a head",
+          rules.list_head("- Stack: LIFO\n   - push\n- Queue: FIFO") == "Stack")
+    check("the breadcrumb names a list item only when it is a head",
           rules.breadcrumb("**Phương pháp** > Resampling", inline)
-          == "[## Resampling > – Undersampling]")
+          == "[## Resampling > – Undersampling]"
+          and rules.breadcrumb("Cấu trúc", "- Stack: LIFO\n- Queue: FIFO") == "[## Cấu trúc]")
 
     def support(form: str, text: str, span: str, line: str) -> str | None:
         return rules.endpoint_support([form], text, span, line, "Phương pháp > Resampling")
@@ -198,12 +250,42 @@ def test_edges() -> None:
           list(rules.CONFIDENCE.values()) == [0.9, 0.7, 0.6, 0.4])
 
 
+def test_linked_pairs() -> None:
+    forms = [["Loại trừ tương hỗ"], ["Mutual exclusion"], ["Không trưng dụng"], ["No preemption"],
+             ["bế tắc"], ["deadlock"], ["Ngăn ngừa bế tắc"], ["Tránh bế tắc"],
+             ["Deadlock prevention"]]
+    text = ("- Loại trừ tương hỗ (Mutual exclusion): một\n"
+            "- No preemption (Không trưng dụng): hai\n"
+            "- Ngăn ngừa bế tắc: ba\n- Tránh bế tắc: bốn\n"
+            "Trong tiếng Việt, deadlock thường được gọi là bế tắc.")
+    check("'A (B)' and 'B (A)' link a pair; sharing a sentence does not",
+          rules.linked_pairs([text], forms) == [(0, 1), (2, 3)])
+    check("the longest name before the bracket is the linked one",
+          rules.linked_pairs(["- Ngăn ngừa bế tắc (Deadlock prevention)"], forms) == [(6, 8)])
+    check("a link needs a whole word, the whole bracket and equal negation",
+          rules.linked_pairs(["a subprocess (P)"], [["process"], ["P"]]) == []
+          and rules.linked_pairs(["bế tắc (see deadlock)"], forms) == []
+          and rules.linked_pairs(["mất thông tin (không mất thông tin)"],
+                                 [["mất thông tin"], ["không mất thông tin"]]) == [])
+    check("any spelling of a name can carry the link",
+          rules.linked_pairs(["– giảm mẫu (undersampling)"],
+                             [["giảm mẫu"], ["Under-sampling", "Undersampling"]]) == [(0, 1)])
+    banned = ("deadlock", "bế tắc", "starv", "banker", "semaphore", "mutex", "resource",
+              "underfitting", "overfitting", "sampling", "smote")
+    check("the refinement prompt uses no course vocabulary",
+          not [w for w in banned if w in prompts.GRAPH_REFINE_TASK.lower()])
+
+
 def test_entity_resolution() -> None:
     names = ["Không mất thông tin", "mất thông tin", "SMOTE",
              "Synthetic Minority Over-sampling Technique", "Dữliệu", "Dữ liệu"]
     flat = [[0.9] * len(names) for _ in names]
     pairs = rules.merge_candidates(names, flat, range(len(names)), top_k=8)
     check("opposite negations are never offered", (0, 1) not in pairs and pairs)
+    two = [[1.0, 1.0], [1.0, 1.0]]
+    check("negated names in two languages can be offered, a negated-positive pair never",
+          rules.merge_candidates(["Không trưng dụng", "No preemption"], two, [0, 1], 8) == [(0, 1)]
+          and rules.merge_candidates(["mất thông tin", "không mất thông tin"], two, [0, 1], 8) == [])
     check("equal spelling without spaces, then acronym expansions, come first",
           pairs[:2] == [(4, 5), (2, 3)])
     check("existing-only pairs are not offered",
@@ -216,9 +298,77 @@ def test_entity_resolution() -> None:
           rules.cluster(3, [(0, 1), (1, 2)], [(0, 2)]) == [0, 0, 2])
 
 
+def test_term_filter() -> None:
+    kind = rules.classify_term
+    short = ["A*", "C", "C#", "C++", "lá", "if", "in", "do", "IO", "ô", "pH"]
+    check("short names are never dropped for their length", all(kind(n) == "term" for n in short))
+    terms = ["int[][]", "O(n)", "O(n log n)", "f(x)", "Node.js", "ASP.NET", "IEEE 802.11",
+             "Đệ quy", "tìm kiếm theo chiều rộng", "mô tả đồ thị", "method"]
+    check("terms that look technical stay", all(kind(n) == "term" for n in terms))
+    code = ["tf.matmul", "a.length", ".class", "train_data", "MAX_VERTICES", "a[i] = 0",
+            "d1 = new Diem()", "batch_size=32", "++", "&&"]
+    check("identifiers, statements and operators are code", all(kind(n) == "code" for n in code))
+    noise = ["model", "Tham số", "x", "x1", "wj", "w, b", "10", "4,", "2 lớp", "12/05/2024",
+             "www.example.test", "a@example.test", "v.v."]
+    check("variables, counts, filler and addresses are noise",
+          all(kind(n) == "noise" for n in noise))
+
+    text = "Giải thuật A* viết bằng C gọi model.fit với x1, model, Kế thừa: rồi dừng"
+    tagged = rules.tag_terms(
+        [(n, "concept") for n in ("A*", "C", "model.fit", "x1", "model", "Kế thừa:")], text)
+    check("code and noise leave the entities but stay on record",
+          [t["name"] for t in tagged.accepted] == ["A*", "C", "Kế thừa"]
+          and tagged.code == ["model.fit"] and tagged.noise == ["x1", "model"])
+    check("a code heading is not an endpoint",
+          rules.endpoint_names("Đồ thị > model.fit", "nội dung") == ["Đồ thị"])
+    accepted, rejected, _ = rules.check_refinements(
+        [{"name": "gọi model.fit để huấn luyện mạng nơron nhiều tầng", "role": "method"}],
+        [("gọi model.fit để huấn luyện mạng nơron nhiều tầng", "model.fit")])
+    check("a refined code name is rejected", not accepted and rejected[0]["why"] == "code")
+    check("leftover picture markup is noise",
+          rules.classify_term("99<br>80 <!-- End of picture text -->") == "noise")
+
+
+def test_person_names() -> None:
+    pages = {(1, 1): "**Lê Thị Mẫu** _le.mau@example.test_ CAN THO", (1, 2): "Đỗ Văn Thử\nx@example.test",
+             (1, 3): "- mục tiêu\ny@example.test", (1, 4): "TS. Phan Văn Giả z@example.test"}
+    people = rules.person_keys(pages.values())
+    check("names before an e-mail, above it, or after a title are found",
+          all(rules.is_person(n, people)
+              for n in ("Lê Thị Mẫu", "Đỗ Văn Thử", "Phan Văn Giả", "TS. Phan Văn Giả")))
+    check("terms are not people",
+          not any(rules.is_person(n, people)
+                  for n in ("mục tiêu", "GSM Network Layer", "Random Forest", "cổng vào")))
+
+
+def test_header_byline() -> None:
+    pages = {(1, n): "Thực hành ABC - Lê Thị Mẫu\nĐồ thị - Cây Khung" for n in (1, 2, 3)}
+    pages[(1, 4)] = "Ôn tập - Trần Văn Thử"
+    people = rules.person_keys(pages.values())
+    check("a repeated header byline is a person", rules.is_person("Lê Thị Mẫu", people))
+    check("a repeated topic or a one-off tail is not",
+          not rules.is_person("Cây Khung", people) and not rules.is_person("Trần Văn Thử", people))
+
+
+def test_name_keys() -> None:
+    same = [("hoá", "hóa"), ("Hoà bình", "hòa bình"), ("Tuỳ chọn", "tùy chọn"),
+            ("khoẻ", "khỏe"), ("Trừu Tượng Hoá", "trừu tượng hóa")]
+    check("tone placement does not change the key",
+          all(name_key(a) == name_key(b) for a, b in same))
+    apart = [("C", "C++"), ("C", "C#"), ("int", "int[][]"), ("p[i]", "pi[]"), ("FC", "f(C)"),
+             ("hoa", "hoá"), ("toán", "tòan"), ("quý", "qúy"), ("A", "A*")]
+    check("punctuation, tones and closed syllables still separate names",
+          all(name_key(a) != name_key(b) for a, b in apart))
+    check("a decomposed spelling gets the same key",
+          name_key(unicodedata.normalize("NFD", "Hoá")) == name_key("hóa"))
+
+
 def main() -> None:
     for test in (test_vocabulary, test_text, test_acronyms, test_terms, test_refinements,
-                 test_heads_and_support, test_edges, test_entity_resolution):
+                 test_negation, test_structural_labels, test_heads_and_support, test_edges,
+                 test_linked_pairs,
+                 test_entity_resolution, test_term_filter, test_name_keys,
+                 test_person_names, test_header_byline):
         test()
     if FAILED:
         raise SystemExit(f"{len(FAILED)} check(s) failed: {FAILED}")

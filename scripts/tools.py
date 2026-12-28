@@ -128,7 +128,8 @@ def cmd_build_graph(
     print(
         f"\nPublished {stats['documents.published']} document(s): "
         f"{stats['nodes.published']} node(s), {stats['edges.published']} edge(s), "
-        f"{stats['calls.made']} LLM call(s), {time.perf_counter() - t0:.0f}s"
+        f"{stats['calls.made'] + stats['descriptions.calls']} LLM call(s), "
+        f"{time.perf_counter() - t0:.0f}s"
     )
     print(format_outcomes(stats))
 
@@ -297,6 +298,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--include-diagrams", action="store_true", help="Take names from diagram OCR text too"
     )
 
+    p_graph.add_argument(
+        "--merge-strategy",
+        choices=("text", "e5"),
+        default="text",
+        help="Pairs the merge judge sees: linked in the text as 'A (B)' (default), "
+        "or also E5 neighbours",
+    )
+
     p_ask = sub.add_parser("ask", help="Ask a question using Vector RAG.")
     p_ask.add_argument("--query", "-q", required=True, help="Question text")
     p_ask.add_argument("--course", "-c", default=None, help="Filter by course code")
@@ -342,6 +351,7 @@ def main() -> None:
                 judge=not args.no_judge,
                 include_diagrams=args.include_diagrams,
                 resume=args.resume,
+                merge_strategy=args.merge_strategy,
             ),
             plan_only=args.plan,
         )

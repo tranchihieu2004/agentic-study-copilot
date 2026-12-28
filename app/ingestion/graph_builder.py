@@ -22,7 +22,6 @@ from pydantic import BaseModel
 from app.core.config import get_settings
 from app.core.graph_schema import (
     LIST_CAP,
-    MAX_TERM_CHARS,
     ROLE_NODE_TYPES,
     SYMMETRIC_RELATIONS,
     display_name,
@@ -45,6 +44,8 @@ logger = logging.getLogger(__name__)
 _NAMES_CAP, _RELATIONS_CAP, _REFINE_CAP = 1536, 2048, 1024
 _VERDICT_CAP, _DESCRIPTION_CAP = 64, 256
 _MAX_GLEAN_ROUNDS = 2
+# "text": ask only about pairs the slides link; "e5": also the nearest E5 neighbours
+MERGE_STRATEGIES = ("text", "e5")
 _TRUNCATED = {"truncated": True}
 
 
@@ -56,10 +57,13 @@ class BuildOptions:
     judge: bool = True
     include_diagrams: bool = False
     resume: bool = False
+    merge_strategy: str = "text"
 
     def __post_init__(self) -> None:
         if not 0 <= self.glean_rounds <= _MAX_GLEAN_ROUNDS:
             raise ValueError(f"glean_rounds must be 0..{_MAX_GLEAN_ROUNDS}")
+        if self.merge_strategy not in MERGE_STRATEGIES:
+            raise ValueError(f"merge_strategy must be one of {MERGE_STRATEGIES}")
 
 
 @dataclass(slots=True)
@@ -190,9 +194,10 @@ def format_plan(plans: Sequence[DocumentPlan], options: BuildOptions) -> str:
             calls.append(f"draft {len(plan.windows)}")
         if options.refine:
             calls.append(f"refinement at most {len(units)}")
+        pairs = "text-linked pair" if options.merge_strategy == "text" else "candidate pair"
+        calls.append(f"merge 1 per {pairs}, 2 if the first says SAME")
         calls.append(f"relations at most {text_units}")
         calls.append("judge 1 per edge, +1 if flipped" if options.judge else "judge off")
-        calls.append("merge 1 per candidate pair, 2 if the first says SAME")
         calls.append("description 1 per node")
         lines.append("  LLM calls: " + "; ".join(calls))
     return "\n".join(lines) if lines else "No documents."
@@ -245,6 +250,38 @@ class _Entity:
     name: str
     roles: Counter = field(default_factory=Counter)
     mentions: list[dict] = field(default_factory=list)  # page, surface, role, line, path
+    heading: dict | None = None  # where a heading-only name stands, until an edge uses it
+
+
+def _entity_key(name: str, aliases: dict[str, str]) -> str:
+    """Key of the entity a written name belongs to: acronyms count as their long form."""
+    return name_key(aliases.get(name_key(name), name))
+
+
+@dataclass(frozen=True, slots=True)
+class _Nodes:
+    """Which node each written name stands for, settled before relations are asked."""
+
+    aliases: dict[str, str]  # acronym key -> long form
+    final: dict[str, str]  # entity key -> node name
+    forms: dict[str, set[str]]  # node key -> every spelling in the document
+
+    def name(self, written: str) -> str:
+        long = self.aliases.get(name_key(written), written)
+        return self.final.get(name_key(long), long)
+
+    def key(self, written: str) -> str:
+        return name_key(self.name(written))
+
+    def offered(self, written: list[str]) -> list[str]:
+        """One spelling per node, so two names of one thing can never be related."""
+        groups: dict[str, list[str]] = {}
+        for name in written:
+            groups.setdefault(self.key(name), []).append(name)
+        return [
+            next((n for n in group if name_key(n) == key), group[0])
+            for key, group in groups.items()
+        ]
 
 
 class GraphBuilder:
@@ -459,19 +496,16 @@ class GraphBuilder:
         self,
         unit: Unit,
         replies: list[tuple[str, str, str, str]],
-        aliases: dict[str, str],
+        nodes: _Nodes,
         roles: dict[str, str],
         drops: list[dict],
     ) -> list[dict]:
         """Edges that pass the pure filters: direction, self-loop, anchor, endpoint support."""
         segment = Segment(unit.tag, unit.page, unit.section_path, unit.text)
-        short_forms: dict[str, list[str]] = {}
-        for short, long in aliases.items():
-            short_forms.setdefault(name_key(long), []).append(short)
         edges = []
         for quote, source, label, target in replies:
             source, relation, target = rules.orient(source, label, target)
-            canonical = [aliases.get(name_key(n), n) for n in (source, target)]
+            canonical = [nodes.name(n) for n in (source, target)]
             row = {
                 "source": canonical[0], "relation": relation, "target": canonical[1],
                 "surface_source": source, "surface_target": target, "quote": quote,
@@ -486,10 +520,10 @@ class GraphBuilder:
             if problem is None:
                 support = [
                     rules.endpoint_support(
-                        [surface, long, *short_forms.get(name_key(long), [])],
+                        {surface, *nodes.forms.get(nodes.key(surface), ())},
                         unit.text, anchor.span, anchor.line, unit.section_path,
                     )
-                    for surface, long in zip((source, target), canonical)
+                    for surface in (source, target)
                 ]
                 if None in support:
                     problem = "endpoint not named near the quote"
@@ -574,9 +608,11 @@ class GraphBuilder:
 
     # --- one document -------------------------------------------------------------
 
-    def _extract(
-        self, plan: DocumentPlan
-    ) -> tuple[list[_Window], dict[str, _Entity], list[dict], dict[str, str], dict[str, str]]:
+    def _extract(self, plan: DocumentPlan) -> tuple[
+        list[_Window], dict[str, _Entity], list[dict], _Nodes, dict[str, str],
+        dict[str, int], list[tuple[str, str, str, set[int]]],
+    ]:
+        """Names, then which of them are one node, then relations between the nodes."""
         windows = [
             _Window(plan, index, self.options, self.model) for index in range(len(plan.windows))
         ]
@@ -585,6 +621,8 @@ class GraphBuilder:
             pair for units in plan.windows for u in units for pair in rules.find_acronyms(u.text)
         ]
         tagged: dict[tuple[int, str], rules.TaggedTerms] = {}
+        # The names prompt asks to skip authors, and Qwen3 still lists them from cover slides
+        people = rules.person_keys(u.text for units in plan.windows for u in units)
         for window in windows:
             draft = self._draft(window)
             for unit in window.units:
@@ -594,7 +632,15 @@ class GraphBuilder:
                 terms = self._names(window, unit, draft)
                 self.stats["names.MATCH"] += len(terms.accepted)
                 self.stats["names.NON_MATCH"] += len(terms.ungrounded)
+                self.stats["names.STRUCTURAL"] += len(terms.structural)
+                self.stats["names.CODE"] += len(terms.code)
+                self.stats["names.NOISE"] += len(terms.noise)
                 self._refine(window, unit, terms)
+                authors = [t for t in terms.accepted if rules.is_person(t["name"], people)]
+                for term in authors:
+                    terms.accepted.remove(term)
+                    terms.noise.append(term["name"])
+                self.stats["names.PERSON"] += len(authors)
                 record.update(asdict(terms))  # raw extraction roles stay in the checkpoint
                 tagged[window.index, unit.tag] = terms
                 acronyms += terms.acronyms
@@ -602,7 +648,6 @@ class GraphBuilder:
 
         aliases = rules.alias_map(acronyms)
         entities: dict[str, _Entity] = {}
-        roles: dict[str, str] = {}
 
         def entity(name: str) -> _Entity:
             long = aliases.get(name_key(name), name)
@@ -627,9 +672,45 @@ class GraphBuilder:
             for unit in window.units:
                 for term in tagged[window.index, unit.tag].accepted:
                     mention(unit, term["name"], term["role"])
-                    roles.setdefault(name_key(entity(term["name"]).name), term["role"])
+        # A heading can be an endpoint, so it has to be matched like any other name
+        for window in windows:
+            for unit in window.units:
+                if unit.diagram:
+                    continue
+                for name in rules.endpoint_names(unit.section_path, unit.text):
+                    if rules.is_person(name, people):
+                        continue
+                    found = entity(name)
+                    found.heading = found.heading or {
+                        "page": unit.page, "path": unit.section_path,
+                        "line": next(
+                            (ln for ln in unit.text.split("\n") if rules.contains(ln, name)), None
+                        ),
+                    }
+        for long in aliases.values():
+            if (key := name_key(long)) in entities:
+                entities[key].name = long
+
+        final, node_ids, decisions = self._resolve(plan, windows, entities)
+        forms: dict[str, set[str]] = {}
+        for key, found in entities.items():
+            spellings_of = forms.setdefault(name_key(final[key]), {final[key]})
+            spellings_of.update([found.name, *(m["surface"] for m in found.mentions)])
+        for short, long in aliases.items():
+            if (key := name_key(long)) in final:
+                forms[name_key(final[key])].add(short)
+        nodes = _Nodes(aliases, final, forms)
+        for window in windows:
+            window.save("merged")
+
+        roles: dict[str, str] = {}
+        for window in windows:
+            for unit in window.units:
+                for term in tagged[window.index, unit.tag].accepted:
+                    key = nodes.key(term["name"])
+                    roles.setdefault(key, term["role"])
                     if term["role"] == "property":
-                        roles[name_key(entity(term["name"]).name)] = "property"
+                        roles[key] = "property"
 
         edges: list[dict] = []
         for window in windows:
@@ -639,19 +720,18 @@ class GraphBuilder:
                 if unit.diagram:
                     continue
                 terms = tagged[window.index, unit.tag]
-                headings = rules.heading_names(unit.section_path)
-                if head := rules.list_head(unit.text):
-                    headings.append(head)
-                names = [t["name"] for t in terms.accepted] + [
-                    h for h in headings if len(h) <= MAX_TERM_CHARS
+                names = [t["name"] for t in terms.accepted]
+                names += [
+                    n for n in rules.endpoint_names(unit.section_path, unit.text)
+                    if not rules.is_person(n, people)
                 ]
-                replies = self._relations(window, unit, names)
-                local = {
-                    name_key(aliases.get(name_key(t["name"]), t["name"])): t["role"]
-                    for t in terms.accepted
-                }
+                replies = self._relations(window, unit, nodes.offered(names))
+                local: dict[str, str] = {}
+                for t in terms.accepted:
+                    if local.get(key := nodes.key(t["name"])) != "property":
+                        local[key] = t["role"]
                 for edge in self._candidate_edges(
-                    unit, replies, aliases, {**roles, **local}, drops
+                    unit, replies, nodes, {**roles, **local}, drops
                 ):
                     ends = [name_key(edge["source"]), name_key(edge["target"])]
                     if edge["relation"] in SYMMETRIC_RELATIONS:
@@ -673,11 +753,8 @@ class GraphBuilder:
             window.record["dropped"] = drops
             window.save("judged")
 
-        for long in aliases.values():
-            if (key := name_key(long)) in entities:
-                entities[key].name = long
         spellings = {name_key(short): short for _, short in acronyms}
-        return windows, entities, edges, aliases, spellings
+        return windows, entities, edges, nodes, spellings, node_ids, decisions
 
     # --- entity resolution ----------------------------------------------------------
 
@@ -727,24 +804,28 @@ class GraphBuilder:
 
         def evidence(index: int) -> tuple[str, str, str]:
             if index < len(new):
-                m = entities[new[index]].mentions[0]
+                found = entities[new[index]]
+                m = found.mentions[0] if found.mentions else found.heading
                 page, path, line = m["page"], m["path"], m["line"]
             else:
                 _, _, _, page, path, line = existing[index - len(new)]
             return names[index], f"slide {page} | {display_name(path or '')}", line or names[index]
 
-        vectors = self.clients.embed(names)
-        similarity = [[sum(x * y for x, y in zip(a, b)) for b in vectors] for a in vectors]
-        pairs = rules.merge_candidates(names, similarity, range(len(new)), self.merge_top_k)
-        index_of = {name_key(n): i for i, n in enumerate(names)}
-        split = []
-        for unit_record in (s for w in windows for s in w.record["segments"].values()):
-            for a, b in unit_record.get("pairs", []):
-                i, j = index_of.get(name_key(a)), index_of.get(name_key(b))
-                if (i is not None and j is not None and i != j and min(i, j) < len(new)
-                        and rules.negators(names[i]) == rules.negators(names[j])):
-                    split.append((min(i, j), max(i, j)))
-        pairs = list(dict.fromkeys([*split, *pairs]))
+        # Every spelling of a name can be one side of an "A (B)" in the text
+        forms = [
+            [entities[k].name, *(m["surface"] for m in entities[k].mentions)] for k in new
+        ] + [[name, *aliases] for name, aliases, *_ in existing]
+        texts = [u.text for units in plan.windows for u in units if not u.diagram]
+        pairs = [p for p in rules.linked_pairs(texts, forms) if p[0] < len(new)]
+        similarity = None
+        if self.options.merge_strategy == "e5":
+            vectors = self.clients.embed(names)
+            similarity = [[sum(x * y for x, y in zip(a, b)) for b in vectors] for a in vectors]
+            nearest = rules.merge_candidates(names, similarity, range(len(new)), self.merge_top_k)
+            # A heading-only name is paired only when the text links it
+            unused = {i for i, key in enumerate(new) if not entities[key].mentions}
+            nearest = [p for p in nearest if not unused.intersection(p)]
+            pairs = list(dict.fromkeys([*pairs, *nearest]))
         self.stats["merge.candidates"] += len(pairs)
 
         same: list[tuple[int, int]] = []
@@ -770,7 +851,7 @@ class GraphBuilder:
                     verdict = "UNSURE"
                 window.record.setdefault("merges", []).append({
                     "pair": f"{i}-{j}", "first": names[i], "second": names[j],
-                    "similarity": round(similarity[i][j], 3),
+                    "similarity": round(similarity[i][j], 3) if similarity else None,
                     "answers": answers, "verdict": verdict,
                 })
                 if verdict is None:
@@ -818,6 +899,11 @@ class GraphBuilder:
             clusters: dict[str, list[str]] = {}
             for key in entities:
                 clusters.setdefault(name_key(final[key]), []).append(key)
+            # A heading no edge used is not a node, unless it names one that is mentioned
+            clusters = {
+                target: members for target, members in clusters.items()
+                if any(entities[key].mentions for key in members)
+            }
 
             nodes = {}
             for target, members in clusters.items():
@@ -865,8 +951,8 @@ class GraphBuilder:
             stored: set[int] = set()
             for edge in edges:
                 ends = [
-                    nodes[name_key(aliases.get(name_key(edge[side]), edge[side]))]
-                    for side in ("source", "target")
+                    nodes[_entity_key(edge[side], aliases)]
+                    for side in ("surface_source", "surface_target")
                 ]
                 if ends[0].id == ends[1].id:
                     self.stats["dropped.self-loop after merge"] += 1
@@ -892,11 +978,10 @@ class GraphBuilder:
         if not plan.windows:
             logger.warning("Document %d has no text segments: nothing to build", plan.document_id)
             return False
-        windows, entities, edges, aliases, spellings = self._extract(plan)
-        final, node_ids, decisions = self._resolve(plan, windows, entities)
-        for window in windows:
-            window.save("merged")
-        self._publish(plan, entities, edges, aliases, spellings, final, node_ids, decisions)
+        windows, entities, edges, nodes, spellings, node_ids, decisions = self._extract(plan)
+        self._publish(
+            plan, entities, edges, nodes.aliases, spellings, nodes.final, node_ids, decisions
+        )
         for window in windows:
             window.save("published")
         return True
@@ -917,6 +1002,8 @@ class GraphBuilder:
                     f"{prompts.GRAPH_DESCRIPTION_SYSTEM} {prompts.ocr_language_directive(source)}"
                 )
                 user = f"Term: {name}\n\nSlide lines:\n" + "\n".join(f"- {ln}" for ln in lines)
+                self.stats["descriptions.calls"] += 1
+                started = time.perf_counter()
                 try:
                     reply = self.clients.structured(
                         schemas.DescriptionOutput,
@@ -927,6 +1014,7 @@ class GraphBuilder:
                 except RuntimeError as exc:
                     logger.warning("No description for %r: %s", name, exc)
                     self.stats["descriptions.failed"] += 1
+                self.stats["descriptions.seconds"] += time.perf_counter() - started
                 if description and prompts.drifted_to_chinese(description, source):
                     logger.warning("Dropped a description of %r that drifted into Chinese", name)
                     description = None
@@ -939,14 +1027,22 @@ class GraphBuilder:
 
 
 def format_outcomes(stats: Counter) -> str:
-    """What was refused, apart from what was lost to failed calls."""
+    """What was stored and lost, with refusals apart from failed calls."""
+    filtered = sum(
+        count for key, count in stats.items()
+        if key.startswith("dropped.") and not key.startswith("dropped.judge")
+        and key != "dropped.self-loop after merge"
+    )
     return (
+        f"Edges: {stats['edges.published']} published, {filtered} dropped by filters, "
+        f"{stats['dropped.self-loop after merge']} self-loop(s) after merging\n"
         f"Judge: {stats['dropped.judge rejected']} edge(s) rejected, "
         f"{stats['dropped.judge call failed']} dropped because a call failed\n"
         f"Merge: {stats['merge.SAME']} SAME, {stats['merge.DISTINCT']} DISTINCT, "
         f"{stats['merge.UNSURE']} UNSURE, {stats['merge.failed']} undecided because a call failed\n"
         f"Descriptions: {stats['descriptions.written']} written, "
-        f"{stats['descriptions.failed']} failed"
+        f"{stats['descriptions.failed']} failed, {stats['descriptions.calls']} LLM call(s), "
+        f"{stats['descriptions.seconds']:.0f}s"
     )
 
 

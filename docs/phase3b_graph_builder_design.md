@@ -30,10 +30,10 @@ All LLM calls go through `invoke_structured` / `invoke_text`. `LlamaGrammar` sta
 | 3 | tag and alias | no | `MATCH`/`NON_MATCH`, negation flag, clause flag, `A (B)` split, acronym rule |
 | 4 | term refinement | <=1/segment with flags | **new call type** |
 | 5 | gleaning (0) | +1/segment/round | `--glean-rounds N`, cap 2 |
-| 6 | relations | 1/segment | top-down labels, list may be empty |
-| 7 | filters and anchoring | no | see 5 |
-| 8 | edge judge | 1/edge, +1 if flipped | `--no-judge` stores `unjudged` |
-| 9 | entity merge | 2/candidate pair | merge only on two `SAME`; never across differing negation flags |
+| 6 | entity merge | 2/linked pair | before relations; merge only on two `SAME`; never across differing negation flags |
+| 7 | relations | 1/segment | one spelling per node; top-down labels, list may be empty |
+| 8 | filters and anchoring | no | see 5 |
+| 9 | edge judge | 1/edge, +1 if flipped | `--no-judge` stores `unjudged` |
 | 10 | publish | no | one transaction |
 | 11 | node descriptions | 1/node | after publish, short transactions |
 
@@ -122,7 +122,7 @@ prompt-specific: the discarded judge accepted most flips. Any judge prompt chang
 
 - One `graph_build_windows` row per window; existing columns suffice (**no migration**).
 - `payload`: per-segment names, refinements, relations, verdicts, merge verdicts, drops, timings.
-- Save after every LLM call. `stage`: `names` > `relations` > `judged` > `merged` > `published`.
+- Save after every LLM call. `stage`: `names` > `merged` > `relations` > `judged` > `published`.
 - `--resume` reuses results only if `input_hash`, `extractor_version` and `llm_model` match.
   `input_hash` covers segment text and the draft/glean/refine/judge flags. New setting `graph_extractor_version`.
 
@@ -196,11 +196,26 @@ digit rules unchanged. Classification tested on 9 strings; not wired into anchor
 
 - Roles: the 6 tested extraction roles are kept (replaces `NODE_TYPES` + `property` in section 5);
   `outcome`, `property`, `acronym` publish as `concept`. No migration.
-- A leading list item counts as a head only with a colon, a `◆`, or sub-items: the first of flat
-  siblings does not.
-- Merge candidates: E5 top-8, acronym expansions, shared words, equal spelling without spaces, `A (B)`
-  splits. No cosine floor. The swapped order is asked only after a first `SAME`, so a saved
-  `DISTINCT` may rest on one answer. `DISTINCT` and `UNSURE` both block transitive merges.
+- A leading list item is a head only as a bare label (`Hậu quả:`) or when it owns sub-items
+  (indented, or `◆`). `Term: definition` siblings have no head, in the breadcrumb too.
+- Merge candidates (changed after the smoke test): only pairs the text links as `A (B)`. Sharing a
+  sentence is no link, so `deadlock` / `bế tắc` stay two nodes (accepted). E5 top-8, acronym
+  expansions, shared words and equal spelling without spaces are opt-in (`--merge-strategy e5`,
+  no cosine floor). The swapped order is asked only after a first `SAME`, so a saved `DISTINCT`
+  may rest on one answer. `DISTINCT` and `UNSURE` both block transitive merges.
+- Negation is one flag across languages. A refined term may not drop a negator that directly
+  governs it (section 5 asked for any negator in the phrase to survive).
+- Order: names, then merge judging, then relations. Relation extraction is offered one spelling per
+  node, so two names of one thing cannot be related. Endpoint support accepts any spelling of the node.
+- Section labels (`graph_rules.STRUCTURAL_LABELS`, whole label only: `hậu quả`, `ví dụ`, `summary`, ...)
+  are never entities or endpoints, from the names pass, refinement, a heading or a list head. Concept
+  headings such as `Resampling` or `Deadlock` stay. Compound headings (`Cách xử lý`) are not listed.
+- Extractor `3b.3`: `graph_rules.classify_term` keeps code and noise out of the entities (both stay
+  in the checkpoint) and never filters by length. Names the slides give as authors are dropped.
+  `name_key` unifies `hoá`/`hóa` and keeps punctuation. The longer Colab V2.1 names prompt was tried
+  and reverted: on three real slides Qwen3 listed more variables and was slower with it.
+- A heading-only name is merge-checked only when the text links it, and becomes a node only if an
+  edge uses it or it is the same node as a mentioned name.
 - Edges dropped by a failed judge call are counted apart from rejected ones.
 - Node descriptions are not checkpointed: republishing writes them again.
 - Untested on the model: refinement, gleaning, draft and description prompts.

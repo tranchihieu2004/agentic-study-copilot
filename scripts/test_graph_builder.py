@@ -7,6 +7,7 @@ import hashlib
 import logging
 import re
 import uuid
+from collections import Counter
 from unittest.mock import patch
 
 from sqlalchemy import select
@@ -52,7 +53,7 @@ RELATIONS = (
     ("Undersampling", "– Undersampling ◆Xóa bỏ", "Resampling", "has_subtype", "Undersampling"),
     ("Undersampling", "nothing like this is written", "Undersampling", "uses", "lớp đa số"),
     ("Undersampling", "Dẫn đến underfitting", "Undersampling", "has_property", "underfitting"),
-    ("SMOTE", f"using SMOTE({LONG})", "Oversampling", "uses", "SMOTE"),
+    ("SMOTE", f"using SMOTE({LONG})", "Oversampling", "uses", LONG),
     ("SMOTE", f"SMOTE({LONG})", "SMOTE", "example_of", LONG),
     ("SMOTE", "Oversampling ◆Creating synthetic data", "Resampling", "has_subtype",
      "Oversampling"),
@@ -82,6 +83,7 @@ class FakeLLM:
         self.fail_claims: set[str] = set()
         self.fail_merges: set[tuple[str, str]] = set()
         self.terms_override = None
+        self.relations = RELATIONS
         self.description = "Một mô tả ngắn."
 
     def count(self, name: str) -> int:
@@ -137,7 +139,7 @@ class FakeLLM:
             names = {line[2:] for line in listed.splitlines()}
             return schema(relations=[
                 {"segment_tag": tag, "evidence": quote, "source": s, "relation": r, "target": t}
-                for marker, quote, s, r, t in RELATIONS
+                for marker, quote, s, r, t in self.relations
                 if marker in segment and {s, t} <= names
             ])
         if name == "JudgeOutput":
@@ -161,7 +163,17 @@ def _vector(text: str) -> list[float]:
     return [v / norm for v in values]
 
 
-def new_course(*documents: list[tuple[str, str, int]]) -> tuple[str, list[int]]:
+def offered(llm: FakeLLM) -> list[set[str]]:
+    """The entity list of each relation call, in order."""
+    return [
+        {line[2:] for line in user.split("Entities:\n", 1)[1].split("\n\n", 1)[0].splitlines()}
+        for schema, user in llm.calls if schema == "Relations"
+    ]
+
+
+def new_course(
+    *documents: list[tuple[str, str, int]], section: str = SECTION
+) -> tuple[str, list[int]]:
     """A throwaway course; each document is a list of (content_type, content, page)."""
     code = f"{PREFIX}{uuid.uuid4().hex[:8]}"
     ids = []
@@ -175,7 +187,7 @@ def new_course(*documents: list[tuple[str, str, int]]) -> tuple[str, list[int]]:
             ids.append(doc.id)
             for index, (content_type, content, page) in enumerate(chunks):
                 ChunkRepository(session).create_chunk(
-                    doc.id, course.id, page, index, content, section_path=SECTION,
+                    doc.id, course.id, page, index, content, section_path=section,
                     content_type="text" if content_type == "parent" else content_type,
                     metadata_json={"is_parent": True} if content_type == "parent" else {},
                 )
@@ -254,9 +266,13 @@ def test_build_resume_and_atomic_publish() -> None:
     }
     check(f"stored edges: flip applied, top-down swapped, acronym canonical ({edges(code) ^ expected})",
           edges(code) == expected)
-    check("unanchored, self-loop and non-property edges are dropped and counted",
-          stats["dropped.quote not anchored"] == 1 and stats["dropped.self-loop"] == 1
+    check("unanchored and non-property edges are dropped and counted",
+          stats["dropped.quote not anchored"] == 1
           and stats["dropped.has_property target is not a property"] == 1)
+    check("an acronym is offered under one spelling, so it cannot be related to itself",
+          all(len({"SMOTE", LONG} & names) <= 1 for names in offered(llm))
+          and any(LONG in names for names in offered(llm))
+          and stats["dropped.self-loop"] == 0)
     check("every edge has evidence, confidence, document and page",
           all(e.evidence and e.confidence in (0.9, 0.6) and e.source_document_id == document_id
               and e.source_page in (1, 2) for e in rows(code, GraphEdge)))
@@ -283,9 +299,8 @@ def test_build_resume_and_atomic_publish() -> None:
     check("one refinement call, one relation call per segment, one flip",
           llm.count("Refinements") == 1 and llm.count("Relations") == 2
           and stats["flips.tried"] == 1 and stats["flips.accepted"] == 1)
-    check("a pair that is not SAME the first way is asked once",
-          llm.count("MergeOutput") == stats["merge.candidates"]
-          == stats["merge.short_circuit"] > 0)
+    check("without a text link no pair reaches the merge judge",
+          llm.count("MergeOutput") == 0 and stats["merge.candidates"] == 0)
     check("nodes get a description and an embedding",
           all(n.description and n.embedding is not None for n in rows(code, GraphNode)))
     judge_prompts = [u for n, u in llm.calls if n == "JudgeOutput"]
@@ -447,7 +462,7 @@ def test_judge_failure() -> None:
 
 
 def test_merge_across_documents() -> None:
-    second = [("text", "– giảm mẫu ◆Undersampling lớp đa số", 3)]
+    second = [("text", "– giảm mẫu (Undersampling) lớp đa số", 3)]
     code, (first_id, second_id) = new_course(SLIDES, second)
     llm = FakeLLM()
     build_course_graph(code, first_id, BuildOptions(), llm.clients())
@@ -510,6 +525,113 @@ def test_merge_across_documents() -> None:
           {(d.name_key_a, d.name_key_b) for d in rows(code, GraphErDecision)})
 
 
+def test_merge_strategy() -> None:
+    code, _ = new_course(SLIDES)
+    llm = FakeLLM()
+    stats = build(code, llm, merge_strategy="e5")
+    check("e5 is opt-in; a pair that is not SAME the first way is asked once",
+          llm.count("MergeOutput") == stats["merge.candidates"]
+          == stats["merge.short_circuit"] > 0)
+
+    unlinked = [("text", "– giảm mẫu ◆Undersampling lớp đa số", 3)]
+    results = {}
+    for strategy in ("text", "e5"):
+        code, (first_id, second_id) = new_course(SLIDES, unlinked)
+        llm = FakeLLM()
+        llm.same = {frozenset(("giảm mẫu", "Undersampling"))}
+        build_course_graph(code, first_id, BuildOptions(), llm.clients())
+        llm.calls.clear()
+        build_course_graph(code, second_id, BuildOptions(merge_strategy=strategy), llm.clients())
+        results[strategy] = (llm.count("MergeOutput") > 0,
+                             "giảm mẫu" in {n.canonical_name for n in rows(code, GraphNode)})
+    check("by default two names that only share a segment are neither asked nor merged",
+          results["text"] == (False, True))
+    check("with e5 the same pair is asked and merged", results["e5"] == (True, False))
+    try:
+        BuildOptions(merge_strategy="cosine")
+        check("an unknown merge strategy is refused", False)
+    except ValueError:
+        check("an unknown merge strategy is refused", True)
+
+
+def test_linked_pairs_before_relations() -> None:
+    code, _ = new_course([
+        ("text", "– giảm mẫu (Undersampling) lớp đa số", 1),
+        ("text", "– giảm mẫu ◆Dẫn đến underfitting", 2),
+        # makes "Undersampling" the node name, so page 2 only has its alias
+        ("text", "– Undersampling lớp đa số", 3),
+        ("text", "– Undersampling", 4),
+    ])
+    llm = FakeLLM()
+    llm.same = {frozenset(("giảm mẫu", "Undersampling"))}
+    llm.relations = (
+        ("giảm mẫu (", "giảm mẫu (Undersampling)", "giảm mẫu", "has_property", "Undersampling"),
+        ("underfitting", "giảm mẫu ◆Dẫn đến underfitting", "giảm mẫu", "causes", "underfitting"),
+    )
+    stats = build(code, llm)
+    order = [schema for schema, _ in llm.calls]
+    check("linked pairs are judged before any relation call",
+          max(i for i, n in enumerate(order) if n == "MergeOutput") < order.index("Relations"))
+    check("a merged translation pair is offered as one name, so no edge can join the two",
+          all(len({"giảm mẫu", "Undersampling"} & names) <= 1 for names in offered(llm))
+          and stats["dropped.has_property target is not a property"] == 0
+          and stats["dropped.self-loop after merge"] == 0)
+    check("an edge quoting only the merged alias is stored on the canonical node",
+          edges(code) == {("Undersampling", "causes", "underfitting", "supported")})
+
+    text = "– Oversampling (SMOTE) lớp đa số"
+    code, _ = new_course([("text", text, 1)])
+    llm = FakeLLM()
+    llm.relations = (("Oversampling", text, "Oversampling", "has_subtype", "SMOTE"),)
+    stats = build(code, llm)
+    check("a linked pair the judge rejects stays two names and can still be related",
+          llm.count("MergeOutput") == 1 and {"SMOTE", "Oversampling"} <= offered(llm)[0]
+          and edges(code) == {("SMOTE", "is_a", "Oversampling", "supported")})
+
+
+def test_structural_headings() -> None:
+    def terms(user: str, segment: str) -> list[dict]:
+        wanted = ("Hậu quả", "Resampling", "Deadlock", "underfitting")
+        return [{"name": t, "role": "concept"} for t in wanted if t in segment]
+
+    built = {}
+    for heading in ("Hậu quả", "Resampling", "Deadlock"):
+        text = f"## {heading}\n\n– Dẫn đến underfitting"
+        code, _ = new_course([("text", text, 1)], section=f"Chương 3 > {heading}")
+        llm = FakeLLM()
+        llm.terms_override = terms
+        llm.relations = (("underfitting", "Dẫn đến underfitting", "underfitting", "causes",
+                          heading),)
+        stats = build(code, llm)
+        built[heading] = (
+            {n.canonical_name for n in rows(code, GraphNode)}, edges(code),
+            offered(llm), stats["names.STRUCTURAL"],
+        )
+    nodes, stored, listed, structural = built["Hậu quả"]
+    check("a structural heading is neither a node nor an offered endpoint",
+          "Hậu quả" not in nodes and not stored and structural == 1
+          and not any("Hậu quả" in names for names in listed))
+    for heading in ("Resampling", "Deadlock"):
+        nodes, stored, _, structural = built[heading]
+        check(f"the concept heading '{heading}' stays an entity and an endpoint",
+              heading in nodes and structural == 0
+              and stored == {("underfitting", "causes", heading, "supported")})
+
+
+def test_summary() -> None:
+    summary = graph_builder.format_outcomes(Counter({"dropped.self-loop after merge": 1}))
+    check("self-loops after merging are summarized apart from filtered edges",
+          "0 dropped by filters, 1 self-loop(s) after merging" in summary)
+    code, _ = new_course([("text", "– giảm mẫu lớp đa số", 1)])
+    llm = FakeLLM()
+    stats = build(code, llm)
+    summary = graph_builder.format_outcomes(stats)
+    check("description calls and time are counted and summarized",
+          stats["descriptions.calls"] == llm.count("DescriptionOutput") > 0
+          and stats["descriptions.seconds"] >= 0
+          and f"{stats['descriptions.calls']} LLM call(s)" in summary)
+
+
 def test_description_language() -> None:
     code, _ = new_course(SLIDES)
     llm = FakeLLM()
@@ -548,7 +670,9 @@ def main() -> None:
     try:
         for test in (test_plan, test_build_resume_and_atomic_publish, test_options,
                      test_truncation_and_cap, test_judge_failure, test_merge_across_documents,
-                     test_description_language, test_runtime_switch):
+                     test_merge_strategy, test_linked_pairs_before_relations,
+                     test_structural_headings, test_summary, test_description_language,
+                     test_runtime_switch):
             print(f"--- {test.__name__}")
             test()
     finally:
