@@ -2,7 +2,7 @@
 
 > **Mục tiêu:** Trợ lý học tập cho tài liệu **Khoa học Máy tính (PDF, Word `.docx`, Slides `.pptx`, Markdown)**, chạy **local-first, mặc định offline** bằng **Qwen3-8B (GGUF, llama.cpp)**, dùng **PostgreSQL (`pgvector` + Graph tables + Checkpointer)** làm trung tâm dữ liệu và **LangChain + LangGraph** để điều phối.
 
-**Trạng thái:** Phase 1, Phase 2, LLM Refactor và Phase 4A đã xong (Phase 4A: đã kiểm chứng, chờ commit). Việc tiếp theo là **Phase 3 — Knowledge Graph + GraphRAG**. Chi tiết và số đo: [TODO.md](TODO.md).
+**Trạng thái (29/12/2026):** Phase 1, Phase 2, LLM Refactor và Phase 4A đã xong. Phase 3 đã có đồ thị **Entity ↔ Chunk** và hybrid retrieval v1 (chưa bật mặc định); quan hệ có kiểu (typed relations) tạm hoãn. Phase 3D (grader chấm từng đoạn) đã có dạng tùy chọn. **Vấn đề lớn nhất còn lại:** với grader mặc định, câu hỏi ngoài tài liệu vẫn thường bị trả lời bịa (xem mục 6). Tiến độ và khung thời gian: [TODO.md](TODO.md).
 
 ---
 
@@ -11,7 +11,8 @@
 ### Nguyên tắc bắt buộc (Local-first)
 - **LLM mặc định:** `Qwen3-8B` `Q4_K_M` chạy local qua **llama.cpp** (`llama-cpp-python`). Đổi về `Qwen2.5-7B-Instruct` bằng `LLM_MODEL_PATH`.
 - **API là tùy chọn:** `LLM_BACKEND=llamacpp|api` (mặc định `llamacpp`). Key chỉ lấy từ biến môi trường / `.env`, không hardcode, không commit. Không tính năng nào bắt buộc dùng API.
-- **Riêng tư:** Ở chế độ mặc định, tài liệu không rời máy. Ở chế độ `api`, câu hỏi và nội dung tài liệu **được gửi ra ngoài**. Chế độ này cần `pip install langchain-openai` và chưa được thử với endpoint thật.
+- **Riêng tư:** Ở chế độ mặc định, ứng dụng không gửi tài liệu ra ngoài. Ở chế độ `api`, câu hỏi và nội dung tài liệu **được gửi ra ngoài** (cần `pip install langchain-openai`, chưa thử với endpoint thật).
+  - **Ngoại lệ đã xảy ra:** đồ thị Entity ↔ Chunk hiện có trong DB được trích xuất **một lần trên Google Colab**, tức là nội dung 4 môn đã được tải lên Colab. Hỏi đáp và truy xuất vẫn chạy local.
 - **Model phụ trợ (chạy local):** Embedding `intfloat/multilingual-e5-small`; OCR gồm `PaddleOCR` (detection) + `VietOCR` `vgg_seq2seq` (recognition).
 
 ### Phần cứng mục tiêu & Chiến lược tối ưu CPU
@@ -26,15 +27,15 @@
 
 | Thành phần | Công nghệ |
 | :--- | :--- |
-| **Language** | Python 3.11+ |
+| **Language** | Python 3.11+ (đang chạy 3.12) |
 | **LLM** | `Qwen3-8B-Q4_K_M.gguf` (~5.03 GB) |
 | **LLM Runtime** | `llama-cpp-python` qua `ChatLlamaCpp` (`langchain-community==0.4.2`, đã archived) |
 | **Orchestration** | LangChain + LangGraph |
 | **Embedding** | `intfloat/multilingual-e5-small` (local) |
 | **Main Database** | **PostgreSQL** (Source of Truth) |
 | **Vector Search** | **`pgvector`** (không dùng ChromaDB) |
-| **Graph Processing** | NetworkX (Phase 3) |
-| **Graph Persistence** | PostgreSQL (`graph_nodes`, `graph_edges`) |
+| **Graph Persistence** | PostgreSQL (`graph_nodes`, `graph_node_aliases`, `graph_node_mentions`, `graph_edges`) |
+| **Graph Processing** | NetworkX (dự kiến cho typed relations, chưa dùng) |
 | **LangGraph Checkpoint** | `PostgresSaver` (không dùng SQLite) |
 | **Parsing** | `PyMuPDF4LLM`, `python-docx`, `python-pptx` |
 | **OCR & Image Processing** | `PaddleOCR` + `VietOCR` + OpenCV + Pillow |
@@ -49,19 +50,15 @@
 ### A. LLM Runtime (`app/llm/`)
 - `model.py`: một instance duy nhất. `get_llm()` cho lời gọi thường; `invoke_text(..., thinking=True)` khi cần suy luận; `strip_thinking()` tách phần `<think>`.
 - **Thinking của Qwen3:** `llama-cpp-python` không truyền `enable_thinking`, nên dự án có chat handler riêng. Khi tắt thinking (mặc định), prompt được điền sẵn khối `<think></think>` rỗng; structured output (GBNF) luôn ở chế độ này.
-- **Sampling:** `LLM_TEMPERATURE=0.7` (không thinking), `LLM_THINKING_TEMPERATURE=0.6`, `LLM_STRUCTURED_TEMPERATURE=0.1`.
+- **Sampling:** chung `LLM_TEMPERATURE=0.7`, thinking `0.6`, structured `0.1`. Riêng RAG: chấm đoạn `RAG_GRADE_TEMPERATURE=0.0`, trả lời không thinking `RAG_ANSWER_TEMPERATURE=0.0`.
 - **Giới hạn output:** câu trả lời `512` token, structured `256` token mỗi lần thử, thinking `1024` token.
 - `structured_output.py`: `invoke_structured(llm, schema, prompt, ...)` dùng `grammar=` sinh từ Pydantic schema; schema không chuyển được thì fallback sang tool/JSON.
-- `schemas.py`: `RouterOutput`, `BatchGradeOutput`. `prompts.py`: prompt và helper ngôn ngữ (không gọi LLM).
 
 ### B. Database (PostgreSQL là Source of Truth)
 1. **Dữ liệu nghiệp vụ:** `courses`, `documents`, `document_pages`, `chunks`, `conversations`, `messages`, `ingestion_metadata`. *(Giai đoạn sau, tùy chọn: `users`, `learning_memory`, `quizzes`, `quiz_results`.)*
 2. **Vector Search (`pgvector`):** embedding nằm trong bảng `chunks`; lọc theo `course_id`, `document_id`, `page`.
-3. **Knowledge Graph:**
-   - `graph_nodes`: `id`, `node_type`, `canonical_name`, `description`, `metadata`.
-   - `graph_edges`: `id`, `source_node_id`, `target_node_id`, `relationship_type`, `evidence`, `confidence`, `source_document_id`, `source_page`.
-   - `NetworkX` chỉ dùng trong RAM khi cần duyệt đồ thị.
-4. **LangGraph Checkpoint:** bảng riêng do `PostgresSaver.setup()` tạo, không có SQLAlchemy model; Alembic được cấu hình để bỏ qua chúng. `Conversation.thread_id` là `thread_id` của LangGraph.
+3. **Knowledge Graph:** `graph_nodes` (theo môn, có `embedding`), `graph_node_aliases`, `graph_node_mentions` (node ↔ trang/chunk), `graph_edges` (chưa có dòng nào), `graph_build_windows` (checkpoint khi dựng), `graph_er_decisions` + `graph_er_decision_documents` (quyết định gộp entity).
+4. **LangGraph Checkpoint:** bảng riêng do `PostgresSaver.setup()` tạo; Alembic được cấu hình để bỏ qua. `Conversation.thread_id` là `thread_id` của LangGraph.
 
 ### C. Hybrid Local Ingestion
 ```text
@@ -96,33 +93,24 @@
 ```
 - **Không** đưa ảnh trực tiếp vào LLM (model text-only).
 - OCR không đảm bảo hiểu mũi tên hay sơ đồ phức tạp, nên luôn **lưu ảnh gốc + metadata**.
+- Manifest so `file_hash`, `parser_version` (1.2), `chunking_version` (1.1) và `embedding_model` để quyết định `skip`, nạp lại hay dựng lại vector.
 
-### D. Incremental Ingestion Manifest
-Ví dụ minh họa:
-```json
-{
-  "file_name": "Operating_System.pdf",
-  "file_hash": "sha256_hash",
-  "parser_version": "1.2",
-  "chunking_version": "1.1",
-  "embedding_model": "intfloat/multilingual-e5-small",
-  "llm_model": "qwen3:8b",
-  "status": "completed",
-  "chunks_count": 125
-}
-```
-- **Skip** nếu `file_hash` và các version pipeline không đổi.
-- **Reprocess** khi đổi file, parser hoặc chunking; **Rebuild Vector Index** khi đổi embedding model. *(Phase 3: Rebuild Graph khi đổi LLM hoặc prompt trích xuất.)*
-- Ghi PostgreSQL trong một **transaction + rollback**.
+### D. Knowledge Graph
 
-### E. Knowledge Graph Schema (Phase 3)
-- **Node Types:** `Course`, `Lecture`, `Page/Slide`, `Concept`, `Algorithm`, `DataStructure`, `Example`.
-- **Relationships:** `CONTAINS`, `EXPLAINS`, `REQUIRES`, `DEPENDS_ON`, `IMPLEMENTS`, `SOLVES`, `PREVENTS`, `CONTRASTS_WITH`, `RELATED_TO`.
-- **Chất lượng:** chuẩn hóa `canonical_name`; mọi edge **bắt buộc có `evidence`, `confidence`, `source_document_id`, `source_page`**.
+**Đang dùng (v1): Entity ↔ Chunk.** Node là thuật ngữ/khái niệm, nối với các trang nhắc tới nó, kèm alias song ngữ VI ↔ EN. Không có quan hệ có kiểu.
+
+- **Nguồn dữ liệu hiện tại:** trích xuất trên Colab (GPU T4, `Qwen3-14B Q4_K_M`), nạp vào DB bằng `scripts/import_entity_graph.py` (mặc định dry-run, `--apply` mới ghi).
+- **Builder local** (`build-graph`, `app/ingestion/graph_builder.py`): trích xuất entity và relation, judge kiểm chứng, checkpoint theo window. Mới thử với model thật trên đoạn mẫu, **chưa dựng trọn môn nào**.
+- **Typed relations tạm hoãn:** lần thử lại relation extraction bằng model local đúng **0/4 cạnh**.
+- **Lưu ý:** chạy `build-graph` hoặc nạp lại tài liệu có trang thay đổi sẽ xóa đồ thị đã nạp của tài liệu đó.
+- **Khi làm typed relations:** mọi edge **bắt buộc có `evidence`, `confidence`, `source_document_id`, `source_page`**. Danh sách node type và relation type nằm ở `app/core/graph_schema.py`.
+
+### E. Truy xuất Hybrid v1
+`app/retrieval/graph_retriever.py` nối từ trong câu hỏi (và node láng giềng theo E5) với entity, rồi xếp hạng các trang nhắc tới chúng. `hybrid_retriever.py` gộp với vector search bằng weighted RRF, **giữ nguyên 3 hạng đầu của vector**. Không gọi LLM. **Chưa bật trong LangGraph**; so sánh bằng `scripts/ab_retrieval.py`.
 
 ### F. LangGraph Workflow
 
-**Hiện tại (Phase 4A, chỉ vector)** — `app/nodes/graph.py`:
+**Hiện tại (chỉ vector)** — `app/nodes/graph.py`:
 ```text
 START → prepare → retrieve → grade ──(có đoạn liên quan)──> generate → END
                      ^          │
@@ -130,20 +118,24 @@ START → prepare → retrieve → grade ──(có đoạn liên quan)──> g
                      │          └──(không, hết lượt)──> fallback → END
                      └────────────────────────────────────────────┘
 ```
-- `prepare` xóa trạng thái của lượt trước trên cùng `thread_id`.
-- `grade` chấm tất cả đoạn trong **một** lần gọi LLM; không có hit thì bỏ qua.
-- `rewrite` mặc định tắt (`max_rewrites=0`). Nếu không ra chunk ID mới thì không chấm lại. Câu viết lại chỉ dùng để tìm kiếm; chấm, trả lời và trích dẫn theo câu hỏi gốc.
-- `fallback` là câu trả lời cố định bằng Python (0 lần gọi LLM).
+- `grade` có hai chế độ, chọn bằng `RAG_GRADER`:
+
+| | `batch` (mặc định) | `pointwise` (tùy chọn) |
+|---|---|---|
+| Số lần gọi LLM | 1 cho tất cả đoạn | 1 cho mỗi đoạn |
+| Kết quả | giữ / bỏ | điểm 0–3, giữ từ `RAG_MIN_PASSAGE_SCORE=2`, xếp điểm cao lên đầu |
+| Độ dài đoạn được xem | tối đa 200 token | tối đa 512 token |
+| Khi grader lỗi | cho qua mọi đoạn | cho qua đoạn bị lỗi |
+
+- `rewrite` mặc định tắt (`max_rewrites=0`). `fallback` là câu trả lời cố định bằng Python (0 lần gọi LLM).
 - Chưa có Router node và chưa lưu `messages`.
-- `tools ask` cũng chạy qua graph này: **không còn đường hỏi đáp nào bỏ qua Grader**, vì Qwen3-8B tự trả lời câu ngoài tài liệu dù prompt yêu cầu từ chối.
+- `tools ask` cũng chạy qua graph này, nên **không có đường hỏi đáp nào bỏ qua Grader**.
 
 **Mục tiêu (Phase 4B):**
 ```text
 [User Query] → [Router: vector | graph | hybrid] → [Retrieval] → [Context Fusion]
              → [Grader / Rewrite] → [Evidence Validation] → [Generator] → [Answer + Citations]
 ```
-- **Dùng LLM:** Router (ưu tiên rule-based), Graph Extractor, Grader, Rewrite, Generator, Summarizer, Quiz Generator.
-- **Thuần logic:** Retrieval, Context Fusion, Metadata Filtering, Evidence Validation cơ bản, Citation Formatting.
 
 ---
 
@@ -151,67 +143,139 @@ START → prepare → retrieve → grade ──(có đoạn liên quan)──> g
 
 ```text
 app/
-├── core/config.py
+├── core/         config.py, graph_schema.py
 ├── database/     connection.py, session.py, checkpointer.py, models/, repositories/, migrations/
 ├── llm/          model.py, prompts.py, schemas.py, structured_output.py
-├── ingestion/    hash_store, manifest, parser, vision_processor, ocr_processor,
-│                 chunker, vector_builder, pipeline
-├── retrieval/    vector_retriever, context_builder, citations, rag_qa, documents
+├── ingestion/    parser, chunker, vector_builder, pipeline, ocr/vision, evidence,
+│                 graph_builder, graph_rules
+├── retrieval/    vector_retriever, graph_retriever, hybrid_retriever,
+│                 context_builder, citations, rag_qa, documents
 └── nodes/        state, retriever, grader, rewrite, generator, graph
-scripts/          tools.py, test_*.py, spike_*.py, benchmark_llm.py,
-                  measure_e5_scores.py, download_ocr_models.py
-data/             raw/, parsed_md/, extracted_images/, ocr_cache/
+scripts/          tools.py, test_*.py, ab_retrieval.py, import_entity_graph.py,
+                  check_eval_questions.py, benchmark_llm.py, measure_e5_scores.py
+docs/             phase3b_graph_builder_design.md
+data/             raw/, parsed_md/, extracted_images/, ocr_cache/, eval/ (không nằm trong git)
 model/            file GGUF và vietocr/ (không nằm trong git)
 ```
-Chưa có: `ingestion/graph_builder.py`, `retrieval/graph_retriever.py`, `retrieval/hybrid_retriever.py` (Phase 3); `nodes/router.py`, Evidence Validation (Phase 4B); memory và evaluation (Phase 5).
+Chưa có: `nodes/router.py`, Evidence Validation (Phase 4B); memory, quiz và bộ đánh giá đầy đủ (Phase 5).
 
 ---
 
-## 5. Cài đặt & sử dụng (Windows + PowerShell)
+## 5. Cài đặt & sử dụng
+
+Các lệnh dưới đây viết cho Linux (môi trường đang chạy). Trên Windows + PowerShell, thay `source .venv/bin/activate` bằng `.venv\Scripts\Activate.ps1` và `cp` bằng `copy`.
 
 ### Chuẩn bị
-Cần PostgreSQL 16 + `pgvector` (dự án dùng container Docker `cs-study-postgres`) và file `model/Qwen3-8B-Q4_K_M.gguf`.
+Cần PostgreSQL 16 + `pgvector` (container Docker `cs-study-postgres`) và file `model/Qwen3-8B-Q4_K_M.gguf`.
 
-```powershell
-.venv\Scripts\Activate.ps1
+```bash
+source .venv/bin/activate
 pip install -r requirements.txt
 pip install --no-deps vietocr==0.3.13    # --no-deps để không hạ cấp Pillow
-python -m scripts.download_ocr_models    # ~90 MB, cần mạng một lần
+python -m scripts.download_ocr_models    # cần mạng một lần
 docker start cs-study-postgres
-copy .env.example .env                   # chỉ khi chưa có .env; chỉnh theo máy
+cp .env.example .env                     # chỉ khi chưa có .env; chỉnh theo máy
 alembic upgrade head
 python -X utf8 -m scripts.test_langgraph_rag --setup   # tạo bảng checkpoint, một lần
 ```
 Embedding model cũng cần được tải về cache Hugging Face một lần khi có mạng.
 
 ### Nạp tài liệu và hỏi đáp
-```powershell
+```bash
 python -m scripts.tools ingest -f data/raw/file.pdf -c CS101
 python -X utf8 -m scripts.tools ask -q "What is Binary Search?" -c CS101   # --doc-id N, --top-k (tối đa 8)
 python -m scripts.tools inspect -c CS101
+RAG_GRADER=pointwise python -X utf8 -m scripts.tools ask -q "..." -c CS101  # chấm từng đoạn
 ```
 
-### LangGraph (in thời gian và token từng node)
-```powershell
-python -X utf8 -m scripts.test_langgraph_rag -c OS101 -q "What is undersampling?"
-python -X utf8 -m scripts.test_langgraph_rag -c OS101 -q "What is undersampling?" --think
-python -X utf8 -m scripts.test_langgraph_rag -c OS101 -q "Giải thích thuật toán Banker." --max-rewrites 1
-python -X utf8 -m scripts.test_langgraph_rag -c OS101 -q "What is undersampling?" --thread-id demo
-python -X utf8 -m scripts.test_langgraph_rag --resume --thread-id demo   # chỉ khi lượt chạy bị ngắt giữa chừng
+### Đồ thị
+```bash
+python -X utf8 -m scripts.import_entity_graph load multi_course_graph_v3 --overrides data/eval/colab_overrides.json   # dry-run
+python -X utf8 -m scripts.import_entity_graph load multi_course_graph_v3 --apply --overrides data/eval/colab_overrides.json
+python -X utf8 -m scripts.tools build-graph -c OS101 --plan               # chỉ đếm, không gọi LLM
+python -X utf8 -m scripts.ab_retrieval -c hoc_sau [--sweep] [--answers]   # vector vs hybrid
 ```
-`-c` mặc định là `OS101`; `--top-k` mặc định `5`, tối đa `8`. `--think` chỉ bật suy luận cho bước trả lời.
+`multi_course_graph_v3/` và `data/eval/` là dữ liệu local, không nằm trong git.
 
 ### Kiểm thử
-```powershell
-python -m scripts.test_langgraph_offline   # LLM giả, không cần DB
-python -X utf8 -m scripts.test_vector_rag  # model thật; cần chạy test_ingestion trước
+```bash
+python -m scripts.test_chunker                      # CPU thuần
+python -X utf8 -m scripts.test_graph_rules          # CPU thuần
+python -X utf8 -m scripts.test_hybrid_retriever     # CPU thuần
+python -m scripts.test_context_budget               # CPU thuần
+python -X utf8 -m scripts.test_structured_output    # GBNF, chỉ cần vocabulary
+python -X utf8 -m scripts.test_graph_builder        # DB + LLM giả
+python -X utf8 -m scripts.test_import_entity_graph  # DB
+python -m scripts.test_langgraph_offline            # LLM giả, không cần DB
+python -X utf8 -m scripts.test_vector_rag           # model thật; chạy test_ingestion trước
 ```
 
 ---
 
-## 6. Kết quả đã kiểm chứng (Phase 4A)
+## 6. Kết quả đánh giá thực tế
 
-Đo trên i3-1125G4 với `Qwen3-8B-Q4_K_M`, chưa tính thời gian nạp model (~8s):
+Đo trên i3-1125G4 với `Qwen3-8B-Q4_K_M`, tài liệu môn học thật, ngày 28–29/12/2026. Mỗi trường hợp sinh câu trả lời chỉ chạy **một lần**; chất lượng câu trả lời do người phát triển (kèm trợ lý AI) tự đọc, **không chấm mù**.
+
+### 6.1. Dữ liệu trong DB
+
+| Môn | Tài liệu | Chunk | Entity | Alias | Mention |
+|---|---|---|---|---|---|
+| `hoc_sau` (Học sâu) | 6 | 349 | 359 | 51 | 647 |
+| `lap_trinh_huong_doi_tuong` | 10 | 330 | 384 | 74 | 1077 |
+| `ly_thuyet_do_thi` | 4 | 319 | 339 | 30 | 783 |
+| `tri_tue_nhan_tao` | 11 | 202 | 167 | 19 | 636 |
+
+`graph_edges`: 0 dòng.
+
+### 6.2. Truy xuất: vector so với hybrid (15 câu `hoc_sau` có trang chuẩn, không gọi LLM)
+
+| Cách truy xuất | Recall@4 | MRR@4 | Recall@8 | MRR@8 |
+|---|---|---|---|---|
+| vector | 0.783 | 0.867 | 0.833 | 0.867 |
+| chỉ entity | 0.661 | 0.572 | 0.756 | 0.581 |
+| **vector + entity** | **0.800** | **0.867** | **0.939** | **0.867** |
+| vector + BM25 (đối chứng) | 0.733 | 0.789 | 0.833 | 0.812 |
+
+Trọng số fusion được chỉnh **trên chính 15 câu này**, nên con số có thể lạc quan hơn thực tế. Chưa đo trên 3 môn còn lại.
+
+**Ở mức câu trả lời** (`temperature=0.7`): với 4 câu khó ở `top_k=8`, hybrid đưa được 7/11 trang chuẩn vào ngữ cảnh so với 5/11 của vector. Với 3 câu ngoài tài liệu, hai cách từ chối như nhau: 2/3 ở `top_k=4`, 1/3 ở `top_k=8`. Vì vậy hybrid **chưa được bật mặc định**.
+
+### 6.3. Từ chối câu ngoài tài liệu: `batch` so với `pointwise`
+
+Bộ thử 32 câu (28 câu `hoc_sau`, 4 câu môn khác): 18 câu trả lời được, 14 câu ngoài tài liệu. `temperature=0.0`.
+
+| Truy xuất | Grader | Chặn đúng câu ngoài | Chặn nhầm câu trả lời được | Giữ được trang chuẩn |
+|---|---|---|---|---|
+| vector `top_k=4` | batch | 4/14 | 1/18 | 17/18 |
+| vector `top_k=4` | pointwise | 13/14 | 2/18 | 13/18 |
+| vector `top_k=8` | batch | 2/14 | 0/18 | 18/19 |
+| vector `top_k=8` | pointwise | 13/14 | 1/18 | 13/19 |
+| hybrid `top_k=8` | batch | 0/14 | 0/18 | 21/24 |
+| hybrid `top_k=8` | pointwise | 13/14 | 1/18 | 15/24 |
+
+Bảng trên chỉ tính bước chấm. Nâng ngưỡng giữ đoạn lên 3 điểm không chặn thêm câu nào, chỉ chặn nhầm nhiều hơn.
+
+**Chạy trọn đến câu trả lời** (vector `top_k=4`): câu ngoài tài liệu bị từ chối đúng **6/14 (batch)** so với **13/14 (pointwise)**.
+
+- Khi lọt qua grader, model thường trả lời bằng kiến thức có sẵn rồi **gắn trích dẫn slide không hề nói điều đó** (ví dụ hỏi về GAN, trích dẫn slide RNN & LSTM). `temperature=0.0` không ngăn được.
+- `pointwise` mất nhiều trang chuẩn hơn. Trong 3 câu được sinh lại để so sánh, một câu `pointwise` từ chối nhầm, một câu trả lời lệch sang code Keras thay vì các bước huấn luyện, một câu cả hai đều yếu.
+- **Thời gian chấm:** `batch` trung bình ~61 s mỗi câu hỏi; `pointwise` ~15 s mỗi đoạn (~1 phút ở `top_k=4`, ~2 phút ở `top_k=8`).
+
+**Quyết định:** giữ `batch` làm mặc định, `pointwise` là tùy chọn.
+
+### 6.4. Ngưỡng điểm E5: không dùng được
+
+| Nhóm (điểm top-1) | Thấp nhất | Trung vị | Cao nhất |
+|---|---|---|---|
+| Câu trả lời được (18) | 0.81 | 0.885 | 0.908 |
+| Câu ngoài tài liệu (14) | 0.796 | 0.846 | 0.868 |
+
+Hai phân bố chồng lên nhau. Ngưỡng 0.85 chặn 9/14 câu ngoài nhưng chặn nhầm 1/18 (một câu hỏi tiếng Anh); ngưỡng không chặn nhầm câu nào (0.81) chỉ chặn được 1/14.
+
+### 6.5. Kiểm thử tự động
+Đạt: `test_langgraph_offline`, `test_structured_output`, `test_context_budget`, `test_graph_rules`, `test_hybrid_retriever`, `test_graph_builder`, `test_import_entity_graph`, và `test_vector_rag` (model thật). `test_vector_rag` dùng vài đoạn mẫu và câu lạc đề dễ, nên **không phản ánh** được lỗi ở mục 6.3.
+
+### 6.6. Số đo Phase 4A (môn mẫu, 25/12/2026)
 
 | Câu hỏi | Kết quả | Tổng thời gian |
 | :--- | :--- | :--- |
@@ -221,30 +285,28 @@ python -X utf8 -m scripts.test_vector_rag  # model thật; cần chạy test_ing
 | `CS101` "How does the TCP three-way handshake work?" | Grader từ chối | 19.2s |
 | `CS101` câu TCP bằng tiếng Việt | Grader từ chối | 23.4s |
 
-`scripts/test_vector_rag.py` qua graph: PASSED (6/6 và trường hợp không có hit). 31 kiểm tra offline: PASSED. `alembic check`: sạch.
-
-**Giới hạn đã biết**
-- Grader lỗi thì cho qua toàn bộ đoạn, khi đó model có thể bịa câu trả lời cho câu ngoài tài liệu.
-- Chưa kiểm chứng `rewrite` với câu hỏi trả lời được nhưng lệch từ ngữ.
+### 6.7. Giới hạn đã biết
+- Với grader mặc định, câu ngoài tài liệu cùng lĩnh vực vẫn hay bị bịa kèm trích dẫn sai.
+- Chưa có bước `groundedness check` sau khi sinh câu trả lời.
+- Ở `top_k=4`, đoạn cha bị loại sau khi truy xuất nên grader có thể nhận ít đoạn hơn (câu Dijkstra chỉ còn 2).
+- Grader lỗi thì cho qua đoạn (fail-open).
+- `rewrite` chưa được thử với câu trả lời được nhưng lệch từ ngữ.
 - Câu trả lời tiếng Việt đôi khi lặp lại dòng `Nguồn đã tra cứu`.
 
 ---
 
-## 7. Lộ trình triển khai (5 Phases)
+## 7. Lộ trình triển khai
 
-Thứ tự thực hiện: Phase 1 → Phase 2 → LLM Refactor → **Phase 4A** → Phase 3 → Phase 4B → Phase 5. Phase 4A làm trước Phase 3 để Grader theo lô chặn câu ngoài tài liệu trước khi thêm Knowledge Graph.
+Thứ tự thực hiện: Phase 1 → Phase 2 → LLM Refactor → Phase 4A → Phase 3 → Phase 4B → Phase 5. Phase 4A làm trước Phase 3 để Grader chặn câu ngoài tài liệu trước khi thêm Knowledge Graph.
 
-- [x] **Phase 1 — Local Document Ingestion + PostgreSQL Setup & CPU Benchmark**
-- [x] **Phase 2 — PostgreSQL + `pgvector` Vector RAG**
-- [x] **LLM Refactor** (`80b774a`): mặc định `Qwen3-8B`, công tắc `LLM_BACKEND`
-- [x] **Phase 4A — LangGraph Vector-only Workflow** (đã kiểm chứng, chờ commit)
-- [ ] **Phase 3 — Knowledge Graph + GraphRAG** *(tiếp theo)*
-  - Trích xuất node/edge bằng GBNF schema phẳng, có `evidence` & `confidence`.
-  - Lưu `graph_nodes` / `graph_edges`, `NetworkX` multi-hop, Hybrid Retrieval + Context Fusion.
-- [ ] **Phase 4B — Full LangGraph Agent Workflow**
-  - Cắm KG/hybrid retriever vào node `retrieve` sẵn có; thêm Router `vector|graph|hybrid` (rule-based hoặc LLM).
-  - Evidence Validation; thử `rewrite` với câu lệch từ ngữ; xem lại hành vi fail-open của Grader.
-- [ ] **Phase 5 — Memory, Study Features & Evaluation**
-  - `messages` / Summarizer, Quiz Generator.
-  - Tùy chọn cờ `skip_grade` để so sánh A/B baseline với graph có Grader.
-  - Đánh giá trên 50–100 câu hỏi (Definition, Factual, Comparison, Multi-hop, Cross-course, Summary, Quiz, Unanswerable): `Recall@K`, `MRR`, `Faithfulness`, `Citation Accuracy`, `Latency`, `RAM/CPU`, `Tokens/s`.
+- [x] **Phase 1** — Local Document Ingestion + PostgreSQL Setup & CPU Benchmark
+- [x] **Phase 2** — PostgreSQL + `pgvector` Vector RAG
+- [x] **LLM Refactor** — mặc định `Qwen3-8B`, công tắc `LLM_BACKEND`
+- [x] **Phase 4A** — LangGraph Vector-only Workflow
+- [x] **Phase 3A–3C (v1)** — schema, graph builder, đồ thị Entity ↔ Chunk, hybrid retrieval (tùy chọn)
+- [ ] **Phase 3D** — chất lượng grader và từ chối (đã có `pointwise`; còn `groundedness check`)
+- [ ] **Phase 4B** — Router, cắm hybrid vào `retrieve`, Evidence Validation
+- [ ] **Phase 5** — Memory, Quiz, đánh giá 50–100 câu (`Recall@K`, `MRR`, `Faithfulness`, `Citation Accuracy`, `Latency`, `RAM/CPU`, `Tokens/s`)
+- [ ] *(Tạm hoãn)* Typed relations + duyệt đồ thị bằng NetworkX
+
+Khung thời gian từng mốc: [TODO.md](TODO.md).

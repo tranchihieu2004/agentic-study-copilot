@@ -4,17 +4,33 @@
 
 ---
 
-## Lộ trình 5 Phases
+## Lộ trình & khung thời gian
 
-| Thứ tự làm | Giai đoạn | Trạng thái |
-| :--- | :--- | :--- |
-| 1 | Phase 1 — Local Document Ingestion + PostgreSQL Setup & CPU Benchmark | Xong |
-| 2 | Phase 2 — PostgreSQL + pgvector Vector RAG | Xong |
-| 3 | LLM Refactor — Qwen3-8B & `LLM_BACKEND` | Xong, đã commit (`80b774a`) |
-| 4 | Phase 4A — LangGraph Vector-only Workflow | Đã kiểm chứng, chờ commit |
-| 5 | Phase 3 — Knowledge Graph + GraphRAG | **Tiếp theo** |
-| 6 | Phase 4B — Full LangGraph Agent Workflow | Sau Phase 3 |
-| 7 | Phase 5 — Memory, Study Features & Evaluation | Sau Phase 4B |
+### Đã hoàn thành (ngày giờ theo git commit)
+
+| # | Mốc | Hoàn thành | Commit |
+| :--- | :--- | :--- | :--- |
+| 1 | Phase 1 — Ingestion nền tảng + PostgreSQL + CPU Benchmark | 21/12/2026 00:26 | `4ebbf52` |
+| 2 | Phase 2 — PostgreSQL + pgvector Vector RAG | 23/12/2026 20:07 | `9a8f053` |
+| 3 | Hardening sau audit (Batch 1–4) | 23/12 22:30 – 24/12/2026 00:57 | `36849df` … `4395158` |
+| 4 | LLM Refactor — Qwen3-8B & `LLM_BACKEND` | 25/12/2026 21:23 | `80b774a` |
+| 5 | Phase 4A — LangGraph Vector-only | 26/12/2026 13:05 | `ea24ab5`, `471df18` |
+| 6 | Phase 3A — Schema đồ thị theo môn, định vị evidence | 27/12/2026 01:44 | `2e55766` |
+| 7 | Phase 3B — Graph builder + CLI `build-graph` | 27/12/2026 18:17 | `b9467ed`, `dee04c7` |
+| 8 | Phase 3C (v1) — Entity ↔ Chunk, hybrid retrieval, nạp đồ thị Colab | 28/12/2026 18:15 | `9b93478` |
+| 9 | Phase 3D (phần 1) — grader `pointwise` tùy chọn, `temperature` 0.0, đo đánh giá | 29/12/2026 | `b7084d1` |
+
+### Kế hoạch (khung thời gian **đề xuất**, chưa phải hạn chốt)
+
+Ước theo nhịp 20–29/12 và việc mỗi vòng đánh giá trên CPU mất vài giờ. Chỉnh lại nếu lịch học thay đổi.
+
+| # | Mốc | Khung thời gian | Coi là xong khi |
+| :--- | :--- | :--- | :--- |
+| 10 | Phase 3D (phần 2) — từ chối đúng và bám nguồn | 29/12/2026 – 01/01/2027 | Có `groundedness check`, sửa lỗi thiếu đoạn do loại đoạn cha, chốt grader mặc định; đo lại trên bộ 32 câu |
+| 11 | Phase 4B — Router + hybrid + Evidence Validation | 02/01 – 08/01/2027 | Chạy end-to-end cả 3 nhánh `vector\|graph\|hybrid`, có script kiểm thử |
+| 12 | Phase 5a — Memory, Summarizer, Quiz Generator | 09/01 – 15/01/2027 | Hỏi nối tiếp nhiều lượt được; sinh quiz có trích dẫn |
+| 13 | Phase 5b — Đánh giá 50–100 câu + báo cáo cuối | 16/01 – 22/01/2027 | Có Recall@K, MRR, Faithfulness, Citation Accuracy, Latency trên cả 4 môn |
+| — | Typed relations + NetworkX | Tạm hoãn, chưa xếp lịch | Relation extraction đạt độ chính xác chấp nhận được trên mẫu gán nhãn tay |
 
 ---
 
@@ -130,7 +146,7 @@
 
 ---
 
-## Phase 4A — LangGraph Vector-only Workflow — [Đã kiểm chứng, chờ commit]
+## Phase 4A — LangGraph Vector-only Workflow — [DONE — 26/12/2026 13:05]
 
 > Làm trước Phase 3 để Grader theo lô chặn được câu CS ngoài tài liệu trước khi thêm Knowledge Graph.
 
@@ -174,19 +190,33 @@
 
 ---
 
-## Phase 3 — Knowledge Graph + GraphRAG — [TIẾP THEO]
+## Phase 3 — Knowledge Graph + GraphRAG — [v1 xong; Phase 3D đang làm]
 
-Đã có sẵn: bảng `graph_nodes` / `graph_edges`, `GraphRepository`, `GRAPH_EXTRACTOR_PROMPT`.
+### 3A–3B: schema và graph builder — [DONE — 27/12/2026]
+- [x] Migration `b3f1c9a2d7e4`: đồ thị theo môn, alias, mention, checkpoint, quyết định gộp entity
+- [x] `app/ingestion/graph_builder.py` + `graph_rules.py`: trích xuất theo segment, judge cạnh và judge gộp, `--resume`, publish theo từng tài liệu ([thiết kế](docs/phase3b_graph_builder_design.md))
+- [ ] Chưa dựng trọn môn nào bằng builder local (mới thử trên đoạn mẫu)
 
-- [ ] `app/ingestion/graph_builder.py`: trích xuất bằng GBNF schema phẳng, mọi edge có `evidence`, `confidence`, `source_document_id`, `source_page`
-- [ ] `app/retrieval/graph_retriever.py`: PostgreSQL + `NetworkX` (multi-hop)
-- [ ] `app/retrieval/hybrid_retriever.py`: Hybrid Retrieval + Context Fusion, khử trùng lặp
-- [ ] Script kiểm thử Knowledge Graph / GraphRAG
-- [ ] (Tùy chọn) `tsvector`/BM25 trong PostgreSQL để lọc negative điểm cao như "Banker"
+### 3C (v1): Entity ↔ Chunk + hybrid — [DONE — 28/12/2026 18:15]
+- [x] Chốt đồ thị tối giản Entity ↔ Chunk + alias VI ↔ EN; hoãn typed relations (thử lại relation extraction đúng 0/4 cạnh)
+- [x] `scripts/import_entity_graph.py`: nạp đồ thị trích xuất trên Colab cho 4 môn (359 / 384 / 339 / 167 entity)
+- [x] `graph_retriever.py` + `hybrid_retriever.py` (weighted RRF, giữ 3 hạng đầu của vector), `scripts/ab_retrieval.py`
+- [x] A/B trên 15 câu `hoc_sau`: Recall@8 `0.833 → 0.939`, MRR@8 giữ `0.867` (chỉnh trọng số trên cùng bộ câu)
+- [ ] Hybrid chưa bật mặc định; chưa A/B trên 3 môn còn lại
+
+### 3D: chất lượng grader và từ chối — [ĐANG LÀM]
+- [x] Grader `pointwise` (điểm 0–3, giữ từ 2), bật bằng `RAG_GRADER=pointwise` *(29/12/2026)*
+- [x] `temperature=0.0` cho bước chấm và bước trả lời không thinking
+- [x] Đánh giá 32 câu: chạy trọn ở `top_k=4`, từ chối đúng câu ngoài tài liệu `6/14` (batch) → `13/14` (pointwise); trang chuẩn giữ được ở bước chấm `17/18` → `13/18` (chi tiết: README mục 6)
+- [x] Thử ngưỡng điểm E5: loại, vì hai phân bố chồng lên nhau
+- [ ] `groundedness check` sau khi sinh câu trả lời
+- [ ] Sửa lỗi ở `top_k=4`: loại đoạn cha sau khi truy xuất làm thiếu đoạn
+- [ ] Giảm số trang chuẩn bị `pointwise` bỏ sót, rồi chốt grader mặc định (nếu chọn `pointwise` phải thêm ngoại lệ số lượt gọi LLM cho nhánh vector)
+- [ ] Thêm câu ngoài tài liệu cho 3 môn còn lại (hiện gần như chỉ có `hoc_sau`)
 
 ---
 
-## Phase 4B — Full LangGraph Agent Workflow — [TODO — sau Phase 3]
+## Phase 4B — Full LangGraph Agent Workflow — [TODO — 02/01–08/01/2027]
 
 - [ ] Cắm KG/hybrid retriever vào node `retrieve` sẵn có của Phase 4A
 - [ ] Router `vector|graph|hybrid` (rule-based trước, LLM nếu cần)
@@ -197,16 +227,19 @@
 
 ---
 
-## Phase 5 — Memory, Study Features & Evaluation — [TODO]
+## Phase 5 — Memory, Study Features & Evaluation — [TODO — 09/01–22/01/2027]
 
 - [ ] `messages` / Summarizer (hội thoại nhiều lượt)
 - [ ] Quiz Generator
 - [ ] (Tùy chọn) cờ `skip_grade` để so sánh A/B baseline với graph có Grader (chưa tồn tại)
 - [ ] Đánh giá 50–100 câu hỏi
+- [ ] (Tùy chọn) `tsvector`/BM25: A/B hiện tại chưa cho thấy BM25 giúp ích trên `hoc_sau`
 
 ---
 
 ## Lệnh hay dùng
+
+Trên Linux dùng `source .venv/bin/activate`; các lệnh `python` bên dưới giống nhau.
 
 ```powershell
 # Kích hoạt môi trường ảo & bật PostgreSQL Docker
@@ -228,6 +261,13 @@ python -m scripts.test_ingestion_atomic
 python -m scripts.test_db_schema
 python -m scripts.benchmark_llm
 python -m scripts.test_phase1
+
+# Kiểm thử Phase 3
+python -X utf8 -m scripts.test_graph_rules
+python -X utf8 -m scripts.test_graph_builder
+python -X utf8 -m scripts.test_hybrid_retriever
+python -X utf8 -m scripts.test_import_entity_graph
+python -X utf8 -m scripts.ab_retrieval -c hoc_sau
 
 # Kiểm thử Phase 4A
 python -m scripts.test_langgraph_offline

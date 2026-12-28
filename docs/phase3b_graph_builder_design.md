@@ -1,6 +1,6 @@
 # Phase 3B design: `app/ingestion/graph_builder.py`
 
-Status: **implemented, not yet run with the real model** (approval decisions and departures in section 15; sections 1-14 are the proposal as written). Evidence comes from 4 spikes on one window of one slide deck.
+Status (2026-12-29): **implemented; smoke-tested with the real model on made-up segments only, no full course built** (approval decisions and departures in section 15; sections 1-14 are the proposal as written). Relation extraction got 0 of 4 edges right in a local retest, so typed relations are postponed; the graph in use is Entity-Chunk only, extracted on Colab. Evidence for the proposal comes from 4 spikes on one window of one slide deck.
 Nothing here is shown to generalise; Milestone 3-0 (mixed prose + slides) is the real test.
 
 ## 1. Modules
