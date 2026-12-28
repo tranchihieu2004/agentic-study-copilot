@@ -1,36 +1,24 @@
 # CS Study Copilot — Project Progress & TODO
 
-> **Mục tiêu:** Trợ lý học tập **local-first (mặc định offline)** cho tài liệu Khoa học Máy tính, dùng `Qwen3-8B` (`Q4_K_M`), PostgreSQL + `pgvector`, và LangChain + LangGraph.
+> **Mục tiêu:** Dự án học thuật để thực hành **LangChain + LangGraph**, qua một trợ lý học tập cho tài liệu Khoa học Máy tính, dùng `Qwen3-8B` (`Q4_K_M`) và PostgreSQL + `pgvector`.
 
 ---
 
-## Lộ trình & khung thời gian
+## Lộ trình: phần nào xong lúc nào
 
-### Đã hoàn thành (ngày giờ theo git commit)
+| Phần của dự án | Xong vào | Trạng thái |
+| :--- | :--- | :--- |
+| Nền tảng: database, chạy model Qwen, đọc tài liệu | 21/12/2026 | ✅ Xong |
+| Hỏi đáp bằng tìm kiếm vector (LangChain) | 23/12/2026 | ✅ Xong |
+| Luồng LangGraph cơ bản: tìm → chấm → trả lời | 26/12/2026 | ✅ Xong |
+| Đồ thị khái niệm + truy xuất hybrid | 28/12/2026 | ✅ Xong bản đầu |
+| Grader chấm từng đoạn | 29/12/2026 | ✅ Xong (tùy chọn bật) |
+| Từ chối đúng câu hỏi ngoài tài liệu | 01/01/2027 | ⏳ Dự kiến |
+| LangGraph đầy đủ: router chọn vector / graph / hybrid | 08/01/2027 | ⏳ Dự kiến |
+| Nhớ hội thoại nhiều lượt + tạo quiz | 15/01/2027 | ⏳ Dự kiến |
+| Đánh giá 50–100 câu + báo cáo cuối | 22/01/2027 | ⏳ Dự kiến |
 
-| # | Mốc | Hoàn thành | Commit |
-| :--- | :--- | :--- | :--- |
-| 1 | Phase 1 — Ingestion nền tảng + PostgreSQL + CPU Benchmark | 21/12/2026 00:26 | `4ebbf52` |
-| 2 | Phase 2 — PostgreSQL + pgvector Vector RAG | 23/12/2026 20:07 | `9a8f053` |
-| 3 | Hardening sau audit (Batch 1–4) | 23/12 22:30 – 24/12/2026 00:57 | `36849df` … `4395158` |
-| 4 | LLM Refactor — Qwen3-8B & `LLM_BACKEND` | 25/12/2026 21:23 | `80b774a` |
-| 5 | Phase 4A — LangGraph Vector-only | 26/12/2026 13:05 | `ea24ab5`, `471df18` |
-| 6 | Phase 3A — Schema đồ thị theo môn, định vị evidence | 27/12/2026 01:44 | `2e55766` |
-| 7 | Phase 3B — Graph builder + CLI `build-graph` | 27/12/2026 18:17 | `b9467ed`, `dee04c7` |
-| 8 | Phase 3C (v1) — Entity ↔ Chunk, hybrid retrieval, nạp đồ thị Colab | 28/12/2026 18:15 | `9b93478` |
-| 9 | Phase 3D (phần 1) — grader `pointwise` tùy chọn, `temperature` 0.0, đo đánh giá | 29/12/2026 | `b7084d1` |
-
-### Kế hoạch (khung thời gian **đề xuất**, chưa phải hạn chốt)
-
-Ước theo nhịp 20–29/12 và việc mỗi vòng đánh giá trên CPU mất vài giờ. Chỉnh lại nếu lịch học thay đổi.
-
-| # | Mốc | Khung thời gian | Coi là xong khi |
-| :--- | :--- | :--- | :--- |
-| 10 | Phase 3D (phần 2) — từ chối đúng và bám nguồn | 29/12/2026 – 01/01/2027 | Có `groundedness check`, sửa lỗi thiếu đoạn do loại đoạn cha, chốt grader mặc định; đo lại trên bộ 32 câu |
-| 11 | Phase 4B — Router + hybrid + Evidence Validation | 02/01 – 08/01/2027 | Chạy end-to-end cả 3 nhánh `vector\|graph\|hybrid`, có script kiểm thử |
-| 12 | Phase 5a — Memory, Summarizer, Quiz Generator | 09/01 – 15/01/2027 | Hỏi nối tiếp nhiều lượt được; sinh quiz có trích dẫn |
-| 13 | Phase 5b — Đánh giá 50–100 câu + báo cáo cuối | 16/01 – 22/01/2027 | Có Recall@K, MRR, Faithfulness, Citation Accuracy, Latency trên cả 4 môn |
-| — | Typed relations + NetworkX | Tạm hoãn, chưa xếp lịch | Relation extraction đạt độ chính xác chấp nhận được trên mẫu gán nhãn tay |
+Ngày dự kiến là đề xuất, có thể xê dịch. Chi tiết từng phần ở các mục bên dưới.
 
 ---
 

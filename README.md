@@ -1,6 +1,6 @@
 # CS Study Copilot — Local-First Agentic Hybrid GraphRAG Assistant
 
-> **Mục tiêu:** Trợ lý học tập cho tài liệu **Khoa học Máy tính (PDF, Word `.docx`, Slides `.pptx`, Markdown)**, chạy **local-first, mặc định offline** bằng **Qwen3-8B (GGUF, llama.cpp)**, dùng **PostgreSQL (`pgvector` + Graph tables + Checkpointer)** làm trung tâm dữ liệu và **LangChain + LangGraph** để điều phối.
+> **Mục tiêu:** Dự án **học thuật** để tìm hiểu và thực hành **LangChain + LangGraph**, qua một trợ lý học tập cho tài liệu **Khoa học Máy tính (PDF, Word `.docx`, Slides `.pptx`, Markdown)**. Mặc định chạy local bằng **Qwen3-8B (GGUF, llama.cpp)** và dùng **PostgreSQL (`pgvector` + Graph tables + Checkpointer)** làm trung tâm dữ liệu.
 
 **Trạng thái (29/12/2026):** Phase 1, Phase 2, LLM Refactor và Phase 4A đã xong. Phase 3 đã có đồ thị **Entity ↔ Chunk** và hybrid retrieval v1 (chưa bật mặc định); quan hệ có kiểu (typed relations) tạm hoãn. Phase 3D (grader chấm từng đoạn) đã có dạng tùy chọn. **Vấn đề lớn nhất còn lại:** với grader mặc định, câu hỏi ngoài tài liệu vẫn thường bị trả lời bịa (xem mục 6). Tiến độ và khung thời gian: [TODO.md](TODO.md).
 
@@ -12,7 +12,7 @@
 - **LLM mặc định:** `Qwen3-8B` `Q4_K_M` chạy local qua **llama.cpp** (`llama-cpp-python`). Đổi về `Qwen2.5-7B-Instruct` bằng `LLM_MODEL_PATH`.
 - **API là tùy chọn:** `LLM_BACKEND=llamacpp|api` (mặc định `llamacpp`). Key chỉ lấy từ biến môi trường / `.env`, không hardcode, không commit. Không tính năng nào bắt buộc dùng API.
 - **Riêng tư:** Ở chế độ mặc định, ứng dụng không gửi tài liệu ra ngoài. Ở chế độ `api`, câu hỏi và nội dung tài liệu **được gửi ra ngoài** (cần `pip install langchain-openai`, chưa thử với endpoint thật).
-  - **Ngoại lệ đã xảy ra:** đồ thị Entity ↔ Chunk hiện có trong DB được trích xuất **một lần trên Google Colab**, tức là nội dung 4 môn đã được tải lên Colab. Hỏi đáp và truy xuất vẫn chạy local.
+  - Đồ thị Entity ↔ Chunk hiện có trong DB được trích xuất một lần trên Google Colab; hỏi đáp và truy xuất chạy local.
 - **Model phụ trợ (chạy local):** Embedding `intfloat/multilingual-e5-small`; OCR gồm `PaddleOCR` (detection) + `VietOCR` `vgg_seq2seq` (recognition).
 
 ### Phần cứng mục tiêu & Chiến lược tối ưu CPU
@@ -295,18 +295,20 @@ Hai phân bố chồng lên nhau. Ngưỡng 0.85 chặn 9/14 câu ngoài nhưng 
 
 ---
 
-## 7. Lộ trình triển khai
+## 7. Lộ trình: phần nào xong lúc nào
 
-Thứ tự thực hiện: Phase 1 → Phase 2 → LLM Refactor → Phase 4A → Phase 3 → Phase 4B → Phase 5. Phase 4A làm trước Phase 3 để Grader chặn câu ngoài tài liệu trước khi thêm Knowledge Graph.
+| Phần của dự án | Xong vào | Trạng thái |
+| :--- | :--- | :--- |
+| Nền tảng: database, chạy model Qwen, đọc tài liệu | 21/12/2026 | ✅ Xong |
+| Hỏi đáp bằng tìm kiếm vector (LangChain) | 23/12/2026 | ✅ Xong |
+| Luồng LangGraph cơ bản: tìm → chấm → trả lời | 26/12/2026 | ✅ Xong |
+| Đồ thị khái niệm + truy xuất hybrid | 28/12/2026 | ✅ Xong bản đầu |
+| Grader chấm từng đoạn | 29/12/2026 | ✅ Xong (tùy chọn bật) |
+| Từ chối đúng câu hỏi ngoài tài liệu | 01/01/2027 | ⏳ Dự kiến |
+| LangGraph đầy đủ: router chọn vector / graph / hybrid | 08/01/2027 | ⏳ Dự kiến |
+| Nhớ hội thoại nhiều lượt + tạo quiz | 15/01/2027 | ⏳ Dự kiến |
+| Đánh giá 50–100 câu + báo cáo cuối | 22/01/2027 | ⏳ Dự kiến |
 
-- [x] **Phase 1** — Local Document Ingestion + PostgreSQL Setup & CPU Benchmark
-- [x] **Phase 2** — PostgreSQL + `pgvector` Vector RAG
-- [x] **LLM Refactor** — mặc định `Qwen3-8B`, công tắc `LLM_BACKEND`
-- [x] **Phase 4A** — LangGraph Vector-only Workflow
-- [x] **Phase 3A–3C (v1)** — schema, graph builder, đồ thị Entity ↔ Chunk, hybrid retrieval (tùy chọn)
-- [ ] **Phase 3D** — chất lượng grader và từ chối (đã có `pointwise`; còn `groundedness check`)
-- [ ] **Phase 4B** — Router, cắm hybrid vào `retrieve`, Evidence Validation
-- [ ] **Phase 5** — Memory, Quiz, đánh giá 50–100 câu (`Recall@K`, `MRR`, `Faithfulness`, `Citation Accuracy`, `Latency`, `RAM/CPU`, `Tokens/s`)
-- [ ] *(Tạm hoãn)* Typed relations + duyệt đồ thị bằng NetworkX
+Tạm hoãn, chưa xếp lịch: quan hệ có kiểu trong đồ thị (typed relations) và duyệt đồ thị bằng NetworkX.
 
-Khung thời gian từng mốc: [TODO.md](TODO.md).
+Chi tiết công việc từng phần: [TODO.md](TODO.md).
