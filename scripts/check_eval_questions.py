@@ -1,6 +1,6 @@
 """Check the A/B questions against the course PDFs: gold quotes and absent terms.
 
-    python -I -X utf8 scripts/check_eval_questions.py --pdf-dir DIR
+    python -I scripts/check_eval_questions.py --pdf-dir DIR
 
 Self-contained (no `app` import) so it can run isolated on downloaded files.
 """

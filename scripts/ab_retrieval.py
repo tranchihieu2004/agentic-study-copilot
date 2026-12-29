@@ -1,9 +1,9 @@
 """A/B: vector retrieval against vector + entity–chunk, on the verified questions.
 
-    python -X utf8 -m scripts.ab_retrieval -c hoc_sau                 # pages only, no LLM
-    python -X utf8 -m scripts.ab_retrieval -c hoc_sau --sweep         # fusion settings
-    python -X utf8 -m scripts.ab_retrieval -c hoc_sau --answers       # also answers, with Qwen
-    python -X utf8 -m scripts.ab_retrieval -c hoc_sau --answers --ids hoc_sau-05
+    python -m scripts.ab_retrieval -c hoc_sau                 # pages only, no LLM
+    python -m scripts.ab_retrieval -c hoc_sau --sweep         # fusion settings
+    python -m scripts.ab_retrieval -c hoc_sau --answers       # also answers, with Qwen
+    python -m scripts.ab_retrieval -c hoc_sau --answers --ids hoc_sau-05
 
 A gold page counts as found when a retrieved chunk starts on it. Questions without a
 gold page (the unanswerable ones) only count with --answers. BM25 arms are there to

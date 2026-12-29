@@ -1,7 +1,7 @@
 """Refusal check through the real graph: which questions get answered, and which refused.
 
-    python -X utf8 -m scripts.eval_refusal --grader gate --top-k 4
-    python -X utf8 -m scripts.eval_refusal --grader gate --top-k 8 --ids hoc_sau-16 hoc_sau-17
+    python -m scripts.eval_refusal --grader gate --top-k 4
+    python -m scripts.eval_refusal --grader gate --top-k 8 --ids hoc_sau-16 hoc_sau-17
 
 Takes minutes per question on CPU. A gold page counts as found when a context block
 starts on it, so a parent block can make that number too low.

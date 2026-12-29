@@ -174,7 +174,7 @@ Ngày dự kiến là đề xuất, có thể xê dịch. Chi tiết từng ph�
 - [ ] Grader lỗi thì cho qua toàn bộ đoạn (fail-open): câu ngoài tài liệu vẫn có thể bị bịa trong trường hợp đó
 - [ ] `rewrite` chưa được thử với câu trả lời được nhưng lệch từ ngữ
 - [ ] Trích dẫn trong câu tiếng Việt đôi khi lặp lại dòng `Nguồn đã tra cứu`
-- [ ] Chưa có `messages`: chưa hỏi tiếp nối nhiều lượt được
+- [x] Chưa có `messages`: đã bổ sung ở Phase 5 (`tools chat`) *(29/12/2026)*
 
 ---
 
@@ -190,7 +190,7 @@ Ngày dự kiến là đề xuất, có thể xê dịch. Chi tiết từng ph�
 - [x] `scripts/import_entity_graph.py`: nạp đồ thị trích xuất trên Colab cho 4 môn (359 / 384 / 339 / 167 entity)
 - [x] `graph_retriever.py` + `hybrid_retriever.py` (weighted RRF, giữ 3 hạng đầu của vector), `scripts/ab_retrieval.py`
 - [x] A/B trên 15 câu `hoc_sau`: Recall@8 `0.833 → 0.939`, MRR@8 giữ `0.867` (chỉnh trọng số trên cùng bộ câu)
-- [ ] Hybrid chưa bật mặc định; chưa A/B trên 3 môn còn lại
+- [ ] Hybrid chưa bật mặc định (chọn bằng `RAG_RETRIEVER=hybrid`); chưa A/B trên 3 môn còn lại
 
 ### 3D: chất lượng grader và từ chối — [ĐANG LÀM]
 - [x] Grader `pointwise` (điểm 0–3, giữ từ 2), bật bằng `RAG_GRADER=pointwise` *(29/12/2026)*
@@ -201,12 +201,12 @@ Ngày dự kiến là đề xuất, có thể xê dịch. Chi tiết từng ph�
 - [x] Chọn `gate` làm grader mặc định: chấp nhận chặn nhầm `2/18` thay vì `1/18` để từ chối đúng `13/14` *(29/12/2026)*
 - [ ] `groundedness check` sau khi sinh câu trả lời
 - [ ] Sửa lỗi ở `top_k=4`: loại đoạn cha sau khi truy xuất làm thiếu đoạn
-- [ ] Giảm số trang chuẩn bị `pointwise` bỏ sót, rồi chốt grader mặc định (nếu chọn `pointwise` phải thêm ngoại lệ số lượt gọi LLM cho nhánh vector)
+- [ ] Giảm số câu `gate` chặn nhầm và câu ngoài tài liệu còn lọt (không sa lầy vào chỉnh grader)
 - [ ] Thêm câu ngoài tài liệu cho 3 môn còn lại (hiện gần như chỉ có `hoc_sau`)
 
 ---
 
-## Phase 4B — Full LangGraph Agent Workflow — [TODO — 02/01–08/01/2027]
+## Phase 4B — Full LangGraph Agent Workflow — [ĐANG LÀM — đến 08/01/2027]
 
 - [x] Cắm entity/hybrid retriever vào node `retrieve` (`RAG_RETRIEVER=vector|hybrid|router`) *(29/12/2026)*
 - [x] Router `vector|graph|hybrid` bằng LLM; đo trên 15 câu kém hơn luôn dùng hybrid nên tắt mặc định *(29/12/2026)*
@@ -217,7 +217,7 @@ Ngày dự kiến là đề xuất, có thể xê dịch. Chi tiết từng ph�
 
 ---
 
-## Phase 5 — Memory, Study Features & Evaluation — [TODO — 09/01–22/01/2027]
+## Phase 5 — Memory, Study Features & Evaluation — [ĐANG LÀM — đến 22/01/2027]
 
 - [x] `messages` + viết lại câu hỏi nối tiếp, lệnh `tools chat` *(29/12/2026)*
 - [ ] Summarizer cho hội thoại dài (hiện chỉ đọc 2 lượt gần nhất)
@@ -232,9 +232,9 @@ Ngày dự kiến là đề xuất, có thể xê dịch. Chi tiết từng ph�
 
 Trên Linux dùng `source .venv/bin/activate`; các lệnh `python` bên dưới giống nhau.
 
-```powershell
+```bash
 # Kích hoạt môi trường ảo & bật PostgreSQL Docker
-.venv\Scripts\Activate.ps1
+source .venv/bin/activate
 docker start cs-study-postgres
 
 # Kiểm thử Phase 2
@@ -254,18 +254,20 @@ python -m scripts.benchmark_llm
 python -m scripts.test_phase1
 
 # Kiểm thử Phase 3
-python -X utf8 -m scripts.test_graph_rules
-python -X utf8 -m scripts.test_graph_builder
-python -X utf8 -m scripts.test_hybrid_retriever
-python -X utf8 -m scripts.test_import_entity_graph
-python -X utf8 -m scripts.ab_retrieval -c hoc_sau
+python -m scripts.test_graph_rules
+python -m scripts.test_graph_builder
+python -m scripts.test_hybrid_retriever
+python -m scripts.test_import_entity_graph
+python -m scripts.ab_retrieval -c hoc_sau
 
 # Kiểm thử Phase 4A
 python -m scripts.test_langgraph_offline
-python -X utf8 -m scripts.test_langgraph_rag --setup
-python -X utf8 -m scripts.test_langgraph_rag -c OS101 -q "What is undersampling?"
-python -X utf8 -m scripts.test_langgraph_rag -c OS101 -q "What is undersampling?" --think
-python -X utf8 -m scripts.test_langgraph_rag -c OS101 -q "Giải thích thuật toán Banker." --max-rewrites 1
-python -X utf8 -m scripts.test_langgraph_rag --resume --thread-id <id>
-python -X utf8 -m scripts.tools ask -q "What is Binary Search?" -c CS101 --top-k 4   # tối đa 8
+python -m scripts.test_langgraph_rag --setup
+python -m scripts.test_langgraph_rag -c OS101 -q "What is undersampling?"
+python -m scripts.test_langgraph_rag -c OS101 -q "What is undersampling?" --think
+python -m scripts.test_langgraph_rag -c OS101 -q "Giải thích thuật toán Banker." --max-rewrites 1
+python -m scripts.test_langgraph_rag --resume --thread-id <id>
+python -m scripts.tools ask -q "What is Binary Search?" -c CS101 --top-k 4   # tối đa 8
+python -m scripts.tools chat -c hoc_sau                                      # hỏi nối tiếp
+python -m scripts.eval_refusal --grader gate --top-k 4                      # đo từ chối
 ```

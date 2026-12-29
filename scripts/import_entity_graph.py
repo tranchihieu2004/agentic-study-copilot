@@ -1,7 +1,7 @@
 """Load a Colab Entity-Chunk export into the local graph tables. Dry run unless --apply.
 
-    python -X utf8 -m scripts.import_entity_graph inspect DIR
-    python -X utf8 -m scripts.import_entity_graph load DIR [--apply] [--replace]
+    python -m scripts.import_entity_graph inspect DIR
+    python -m scripts.import_entity_graph load DIR [--apply] [--replace]
         [--overrides FILE] [--course-map slug=CODE ...] [--min-match 0.8]
 
 Input (the `entity_chunk_dedup_v3_multicourse` export): DIR/manifest.json lists the courses;

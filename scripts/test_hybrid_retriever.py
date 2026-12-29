@@ -1,6 +1,6 @@
 """Entity and hybrid retrieval rules: no LLM, no DB, no model files.
 
-    python -X utf8 -m scripts.test_hybrid_retriever
+    python -m scripts.test_hybrid_retriever
 """
 
 from app.retrieval.graph_retriever import (

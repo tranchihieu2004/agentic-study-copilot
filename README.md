@@ -2,7 +2,7 @@
 
 > **Mục tiêu:** Dự án **học thuật** để tìm hiểu và thực hành **LangChain + LangGraph**, qua một trợ lý học tập cho tài liệu **Khoa học Máy tính (PDF, Word `.docx`, Slides `.pptx`, Markdown)**. Mặc định chạy local bằng **Qwen3-8B (GGUF, llama.cpp)** và dùng **PostgreSQL (`pgvector` + Graph tables + Checkpointer)** làm trung tâm dữ liệu.
 
-**Trạng thái (29/12/2026):** Phase 1, Phase 2, LLM Refactor và Phase 4A đã xong. Phase 3 đã có đồ thị **Entity ↔ Chunk** và hybrid retrieval v1 (chưa bật mặc định); quan hệ có kiểu (typed relations) tạm hoãn. Phase 3D (grader chấm từng đoạn) đã có dạng tùy chọn. **Vấn đề lớn nhất còn lại:** với grader mặc định, câu hỏi ngoài tài liệu vẫn thường bị trả lời bịa (xem mục 6). Tiến độ và khung thời gian: [TODO.md](TODO.md).
+**Trạng thái (29/12/2026):** Phase 1, Phase 2, LLM Refactor và Phase 4A đã xong. Phase 3 đã có đồ thị **Entity ↔ Chunk** và hybrid retrieval v1 (bật bằng `RAG_RETRIEVER=hybrid`, mặc định vẫn là vector); quan hệ có kiểu (typed relations) tạm hoãn. Grader mặc định là `gate` để từ chối câu ngoài tài liệu. Router và hội thoại nhiều lượt đã có bản đầu. **Còn lại:** `gate` vẫn lọt một số câu (xem mục 6), Evidence Validation, quiz và đánh giá đầy đủ. Tiến độ và khung thời gian: [TODO.md](TODO.md).
 
 ---
 
@@ -106,11 +106,11 @@
 - **Khi làm typed relations:** mọi edge **bắt buộc có `evidence`, `confidence`, `source_document_id`, `source_page`**. Danh sách node type và relation type nằm ở `app/core/graph_schema.py`.
 
 ### E. Truy xuất Hybrid v1
-`app/retrieval/graph_retriever.py` nối từ trong câu hỏi (và node láng giềng theo E5) với entity, rồi xếp hạng các trang nhắc tới chúng. `hybrid_retriever.py` gộp với vector search bằng weighted RRF, **giữ nguyên 3 hạng đầu của vector**. Không gọi LLM. **Chưa bật trong LangGraph**; so sánh bằng `scripts/ab_retrieval.py`.
+`app/retrieval/graph_retriever.py` nối từ trong câu hỏi (và node láng giềng theo E5) với entity, rồi xếp hạng các trang nhắc tới chúng. `hybrid_retriever.py` gộp với vector search bằng weighted RRF, **giữ nguyên 3 hạng đầu của vector**. Không gọi LLM. Trong LangGraph bật bằng `RAG_RETRIEVER=hybrid` (mặc định `vector`); so sánh bằng `scripts/ab_retrieval.py`.
 
 ### F. LangGraph Workflow
 
-**Hiện tại (chỉ vector)** — `app/nodes/graph.py`:
+**Hiện tại** — `app/nodes/graph.py`:
 ```text
 START → prepare → [contextualize] → [route] → retrieve → grade ──(có đoạn liên quan)──> generate → END
                                                  ^          │
@@ -132,7 +132,7 @@ START → prepare → [contextualize] → [route] → retrieve → grade ──(
 - `rewrite` mặc định tắt (`max_rewrites=0`). `fallback` là câu trả lời cố định bằng Python (0 lần gọi LLM).
 - `tools ask` cũng chạy qua graph này, nên **không có đường hỏi đáp nào bỏ qua Grader**.
 
-**Mục tiêu (Phase 4B):**
+**Mục tiêu (Phase 4B)**, còn thiếu Context Fusion theo quan hệ có kiểu và Evidence Validation:
 ```text
 [User Query] → [Router: vector | graph | hybrid] → [Retrieval] → [Context Fusion]
              → [Grader / Rewrite] → [Evidence Validation] → [Generator] → [Answer + Citations]
@@ -151,25 +151,26 @@ app/
 │                 graph_builder, graph_rules
 ├── retrieval/    vector_retriever, graph_retriever, hybrid_retriever,
 │                 context_builder, citations, rag_qa, documents
-└── nodes/        state, retriever, grader, rewrite, generator, graph
+└── nodes/        state, memory, router, retriever, grader, rewrite, generator, graph
 scripts/          tools.py, test_*.py, ab_retrieval.py, import_entity_graph.py,
-                  check_eval_questions.py, benchmark_llm.py, measure_e5_scores.py
+                  eval_refusal.py, check_eval_questions.py, benchmark_llm.py, measure_e5_scores.py
 docs/             phase3b_graph_builder_design.md
 data/             raw/, parsed_md/, extracted_images/, ocr_cache/, eval/ (không nằm trong git)
 model/            file GGUF và vietocr/ (không nằm trong git)
 ```
-Chưa có: `nodes/router.py`, Evidence Validation (Phase 4B); memory, quiz và bộ đánh giá đầy đủ (Phase 5).
+Chưa có: Evidence Validation (Phase 4B); summarizer, quiz và bộ đánh giá đầy đủ (Phase 5).
 
 ---
 
 ## 5. Cài đặt & sử dụng
 
-Các lệnh dưới đây viết cho Linux (môi trường đang chạy). Trên Windows + PowerShell, thay `source .venv/bin/activate` bằng `.venv\Scripts\Activate.ps1` và `cp` bằng `copy`.
+Dự án chạy trên Linux (Ubuntu). Các lệnh dưới đây chạy bằng `bash` ở thư mục gốc repo.
 
 ### Chuẩn bị
 Cần PostgreSQL 16 + `pgvector` (container Docker `cs-study-postgres`) và file `model/Qwen3-8B-Q4_K_M.gguf`.
 
 ```bash
+uv venv --python 3.12 --seed .venv       # chỉ lần đầu; dự án dùng Python 3.12
 source .venv/bin/activate
 pip install -r requirements.txt
 pip install --no-deps vietocr==0.3.13    # --no-deps để không hạ cấp Pillow
@@ -177,40 +178,40 @@ python -m scripts.download_ocr_models    # cần mạng một lần
 docker start cs-study-postgres
 cp .env.example .env                     # chỉ khi chưa có .env; chỉnh theo máy
 alembic upgrade head
-python -X utf8 -m scripts.test_langgraph_rag --setup   # tạo bảng checkpoint, một lần
+python -m scripts.test_langgraph_rag --setup   # tạo bảng checkpoint, một lần
 ```
 Embedding model cũng cần được tải về cache Hugging Face một lần khi có mạng.
 
 ### Nạp tài liệu và hỏi đáp
 ```bash
 python -m scripts.tools ingest -f data/raw/file.pdf -c CS101
-python -X utf8 -m scripts.tools ask -q "What is Binary Search?" -c CS101   # --doc-id N, --top-k (tối đa 8)
+python -m scripts.tools ask -q "What is Binary Search?" -c CS101   # --doc-id N, --top-k (tối đa 8)
 python -m scripts.tools inspect -c CS101
-RAG_GRADER=batch python -X utf8 -m scripts.tools ask -q "..." -c CS101      # hoặc pointwise; mặc định gate
-python -X utf8 -m scripts.tools chat -c CS101 [--thread-id ID]              # hỏi nối tiếp nhiều lượt
-python -X utf8 -m scripts.eval_refusal --grader gate --top-k 4              # đo từ chối, vài phút mỗi câu
+RAG_GRADER=batch python -m scripts.tools ask -q "..." -c CS101      # hoặc pointwise; mặc định gate
+python -m scripts.tools chat -c CS101 [--thread-id ID]              # hỏi nối tiếp nhiều lượt
+python -m scripts.eval_refusal --grader gate --top-k 4              # đo từ chối, vài phút mỗi câu
 ```
 
 ### Đồ thị
 ```bash
-python -X utf8 -m scripts.import_entity_graph load multi_course_graph_v3 --overrides data/eval/colab_overrides.json   # dry-run
-python -X utf8 -m scripts.import_entity_graph load multi_course_graph_v3 --apply --overrides data/eval/colab_overrides.json
-python -X utf8 -m scripts.tools build-graph -c OS101 --plan               # chỉ đếm, không gọi LLM
-python -X utf8 -m scripts.ab_retrieval -c hoc_sau [--sweep] [--answers]   # vector vs hybrid
+python -m scripts.import_entity_graph load multi_course_graph_v3 --overrides data/eval/colab_overrides.json   # dry-run
+python -m scripts.import_entity_graph load multi_course_graph_v3 --apply --overrides data/eval/colab_overrides.json
+python -m scripts.tools build-graph -c OS101 --plan               # chỉ đếm, không gọi LLM
+python -m scripts.ab_retrieval -c hoc_sau [--sweep] [--answers]   # vector vs hybrid
 ```
 `multi_course_graph_v3/` và `data/eval/` là dữ liệu local, không nằm trong git.
 
 ### Kiểm thử
 ```bash
 python -m scripts.test_chunker                      # CPU thuần
-python -X utf8 -m scripts.test_graph_rules          # CPU thuần
-python -X utf8 -m scripts.test_hybrid_retriever     # CPU thuần
+python -m scripts.test_graph_rules          # CPU thuần
+python -m scripts.test_hybrid_retriever     # CPU thuần
 python -m scripts.test_context_budget               # CPU thuần
-python -X utf8 -m scripts.test_structured_output    # GBNF, chỉ cần vocabulary
-python -X utf8 -m scripts.test_graph_builder        # DB + LLM giả
-python -X utf8 -m scripts.test_import_entity_graph  # DB
+python -m scripts.test_structured_output    # GBNF, chỉ cần vocabulary
+python -m scripts.test_graph_builder        # DB + LLM giả
+python -m scripts.test_import_entity_graph  # DB
 python -m scripts.test_langgraph_offline            # LLM giả, không cần DB
-python -X utf8 -m scripts.test_vector_rag           # model thật; chạy test_ingestion trước
+python -m scripts.test_vector_rag           # model thật; chạy test_ingestion trước
 ```
 
 ---
@@ -342,9 +343,9 @@ Hội thoại: đã thử một chuỗi 4 lượt với model thật (câu nối
 | Luồng LangGraph cơ bản: tìm → chấm → trả lời | 26/12/2026 | ✅ Xong |
 | Đồ thị khái niệm + truy xuất hybrid | 28/12/2026 | ✅ Xong bản đầu |
 | Grader chấm từng đoạn | 29/12/2026 | ✅ Xong (`gate` là mặc định) |
-| Từ chối đúng câu hỏi ngoài tài liệu | 01/01/2027 | ⏳ Dự kiến |
-| LangGraph đầy đủ: router chọn vector / graph / hybrid | 08/01/2027 | ⏳ Dự kiến |
-| Nhớ hội thoại nhiều lượt + tạo quiz | 15/01/2027 | ⏳ Dự kiến |
+| Từ chối đúng câu hỏi ngoài tài liệu | 29/12/2026 | ✅ Xong bản đầu (`gate`, mặc định) |
+| LangGraph đầy đủ: router chọn vector / graph / hybrid | 29/12/2026 | ✅ Router xong bản đầu (tắt mặc định) |
+| Nhớ hội thoại nhiều lượt + tạo quiz | 15/01/2027 | ⏳ Hội thoại xong bản đầu, còn quiz |
 | Đánh giá 50–100 câu + báo cáo cuối | 22/01/2027 | ⏳ Dự kiến |
 
 Tạm hoãn, chưa xếp lịch: quan hệ có kiểu trong đồ thị (typed relations) và duyệt đồ thị bằng NetworkX.
