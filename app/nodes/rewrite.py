@@ -6,7 +6,7 @@ from collections.abc import Callable
 from langchain_core.messages import BaseMessage
 
 from app.llm.prompts import REWRITE_PROMPT
-from app.nodes.state import AgentState
+from app.nodes.state import AgentState, question_of
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +19,7 @@ def make_rewrite_node(rewrite: Rewrite) -> Callable[[AgentState], AgentState]:
     def rewrite_query(state: AgentState) -> AgentState:
         count = state.get("rewrite_count", 0) + 1
         try:
-            text = rewrite(REWRITE_PROMPT.format_messages(query=state["query"]))
+            text = rewrite(REWRITE_PROMPT.format_messages(query=question_of(state)))
         except Exception as exc:  # searching the original again ends in the fallback
             logger.warning("Rewrite failed: %s", exc)
             return {

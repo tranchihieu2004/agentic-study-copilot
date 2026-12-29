@@ -1,4 +1,9 @@
-"""Relevance grading: one call for all new hits (batch) or one call per hit (pointwise)."""
+"""Relevance grading of the new hits.
+
+batch: one call picks the relevant hits. pointwise: one call per hit, keeps the high
+scores. gate: one call per hit until one scores high, and drops nothing; it only
+decides whether the question gets answered at all.
+"""
 
 import logging
 from collections.abc import Callable
@@ -8,7 +13,7 @@ from langchain_core.messages import BaseMessage
 
 from app.llm.prompts import BATCH_GRADER_PROMPT, PASSAGE_SCORER_PROMPT
 from app.llm.schemas import BatchGradeOutput
-from app.nodes.state import AgentState, ungraded
+from app.nodes.state import AgentState, question_of, ungraded
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +38,7 @@ def make_grader_node(grade: Grade, truncate: Truncate) -> Callable[[AgentState],
     def grade_documents(state: AgentState) -> AgentState:
         pending = ungraded(state)[:MAX_PASSAGES]
         messages = BATCH_GRADER_PROMPT.format_messages(
-            query=state["query"],  # always the original question, never the rewrite
+            query=question_of(state),  # never the search rewrite
             passages=format_passages(pending, truncate),
         )
         error = None
@@ -56,6 +61,24 @@ def make_grader_node(grade: Grade, truncate: Truncate) -> Callable[[AgentState],
     return grade_documents
 
 
+def _score_passage(
+    score: Score, truncate: Truncate, query: str, doc: dict[str, Any], rank: int, on_failure: int
+) -> tuple[int, str | None]:
+    """0-3 for one hit. A failed call returns `on_failure`, so the caller fails open."""
+    section = f"Section: {doc['section_path']}\n" if doc.get("section_path") else ""
+    messages = PASSAGE_SCORER_PROMPT.format_messages(
+        query=query, passage=truncate(section + doc["content"], POINTWISE_TOKEN_CAP)
+    )
+    error = None
+    try:
+        value = score(messages)
+    except Exception as exc:  # fail open, like the batch grader
+        logger.warning("Scorer failed, keeping passage %d: %s", rank + 1, exc)
+        value, error = on_failure, f"grader_failed: {type(exc).__name__}"
+    logger.info("Passage %d (chunk %s) scored %d", rank + 1, doc["chunk_id"], value)
+    return value, error
+
+
 def make_pointwise_grader_node(
     score: Score, truncate: Truncate, min_score: int
 ) -> Callable[[AgentState], AgentState]:
@@ -66,17 +89,8 @@ def make_pointwise_grader_node(
         scored: list[tuple[int, int, dict[str, Any]]] = []
         error = None
         for rank, doc in enumerate(pending):
-            section = f"Section: {doc['section_path']}\n" if doc.get("section_path") else ""
-            messages = PASSAGE_SCORER_PROMPT.format_messages(
-                query=state["query"],
-                passage=truncate(section + doc["content"], POINTWISE_TOKEN_CAP),
-            )
-            try:
-                value = score(messages)
-            except Exception as exc:  # fail open, like the batch grader
-                logger.warning("Scorer failed, keeping passage %d: %s", rank + 1, exc)
-                value, error = min_score, f"grader_failed: {type(exc).__name__}"
-            logger.info("Passage %d (chunk %s) scored %d", rank + 1, doc["chunk_id"], value)
+            value, failure = _score_passage(score, truncate, question_of(state), doc, rank, min_score)
+            error = failure or error
             scored.append((value, rank, doc))
         # The context budget is filled in this order, so the best passages go in first
         relevant = [
@@ -86,6 +100,36 @@ def make_pointwise_grader_node(
             "graded_documents": relevant,
             "graded_ids": [*state.get("graded_ids", []), *(d["chunk_id"] for d in pending)],
             "is_relevant": bool(relevant),
+            "error": error,
+        }
+
+    return grade_documents
+
+
+def make_gate_grader_node(
+    score: Score, truncate: Truncate, min_score: int
+) -> Callable[[AgentState], AgentState]:
+    """Answer only if some hit reaches `min_score`, and then keep every hit.
+
+    Stops at the first such hit, so an answerable question usually costs one or two
+    calls. A refusal has scored every hit.
+    """
+
+    def grade_documents(state: AgentState) -> AgentState:
+        pending = ungraded(state)[:MAX_PASSAGES]
+        passed, error = None, None
+        for rank, doc in enumerate(pending):
+            value, failure = _score_passage(score, truncate, question_of(state), doc, rank, min_score)
+            error = failure or error
+            if value >= min_score:
+                passed = doc
+                break
+        # The context budget is filled in this order: the hit that passed must not drop out
+        relevant = [] if passed is None else [passed, *(d for d in pending if d is not passed)]
+        return {
+            "graded_documents": relevant,
+            "graded_ids": [*state.get("graded_ids", []), *(d["chunk_id"] for d in pending)],
+            "is_relevant": passed is not None,
             "error": error,
         }
 

@@ -180,6 +180,15 @@ def strip_thinking(output: str | BaseMessage) -> tuple[str, str | None]:
     return _THINK_RE.sub("", output).strip(), thought or None
 
 
+def reset_prompt_cache() -> None:
+    """Forget the cached prompt prefix before a call that must not depend on the last one.
+
+    llama.cpp reuses it, and the same greedy prompt then sometimes reads differently.
+    """
+    if not _is_api():
+        _load_llm().client.reset()
+
+
 def invoke_text(
     prompt: str | list[BaseMessage],
     *,

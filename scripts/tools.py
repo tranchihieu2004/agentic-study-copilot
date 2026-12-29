@@ -4,6 +4,7 @@ import argparse
 import logging
 import sys
 import time
+import uuid
 from pathlib import Path
 
 # Allow running both `python -m scripts.tools` and `python scripts/tools.py`
@@ -15,8 +16,10 @@ from pydantic import BaseModel, Field
 from typing import Literal
 
 from app.core.config import get_settings
+from app.database.checkpointer import postgres_checkpointer, setup_checkpointer
 from app.database.connection import verify_postgres_and_pgvector
 from app.database.repositories.chunk_repo import ChunkRepository
+from app.database.repositories.conversation_repo import ConversationRepository
 from app.database.repositories.course_repo import CourseRepository
 from app.database.repositories.document_repo import DocumentRepository
 from app.database.session import get_db_session
@@ -31,7 +34,8 @@ from app.ingestion.pipeline import ingest_file
 from app.llm.model import count_tokens_offline, get_llm, use_graph_build_runtime
 from app.llm.prompts import ROUTER_PROMPT
 from app.llm.structured_output import invoke_structured
-from app.nodes.graph import answer_with_vector_rag
+from app.nodes.graph import answer_with_vector_rag, build_graph
+from app.nodes.state import new_turn
 from app.retrieval.citations import source_label
 from app.retrieval.vector_retriever import VectorRetriever
 
@@ -182,6 +186,35 @@ def cmd_ask(
     print(res.answer)
 
 
+def cmd_chat(course_code: str | None = None, thread_id: str | None = None, top_k: int = 4) -> None:
+    """Multi-turn questions on one LangGraph thread, kept in PostgreSQL."""
+    thread_id = thread_id or f"chat-{uuid.uuid4().hex[:12]}"
+    with get_db_session() as session:
+        course_id = None
+        if course_code:
+            course = CourseRepository(session).get_by_code(course_code)
+            if course is None:
+                raise RuntimeError(f"Course '{course_code}' not found in database.")
+            course_id = course.id
+        ConversationRepository(session).get_or_create(thread_id, course_id)
+
+    setup_checkpointer()  # safe to repeat
+    config = {"configurable": {"thread_id": thread_id}}
+    print(f"thread_id={thread_id} (--thread-id continues it) | empty line to quit")
+    with postgres_checkpointer() as saver:
+        app = build_graph(top_k=top_k, checkpointer=saver)
+        while query := input("\nYou: ").strip():
+            started = time.perf_counter()
+            state = app.invoke(new_turn(query, course_id), config)
+            if state.get("standalone_query") not in (None, query):
+                print(f"(understood as: {state['standalone_query']})")
+            if state.get("route"):
+                print(f"(route: {state['route']})")
+            print(f"\nCopilot ({time.perf_counter() - started:.0f}s): {state['answer']}")
+            for label in state["citations"]:
+                print(f"- {label}")
+
+
 def cmd_inspect(course_code: str | None = None) -> None:
     """Inspect ingested courses, documents, and chunk counts in PostgreSQL."""
     with get_db_session() as session:
@@ -317,6 +350,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Only retrieve chunks from pgvector without calling Qwen",
     )
 
+    p_chat = sub.add_parser("chat", help="Ask follow-up questions; the thread is saved.")
+    p_chat.add_argument("--course", "-c", default=None, help="Filter by course code")
+    p_chat.add_argument("--thread-id", default=None, help="Continue an earlier conversation")
+    p_chat.add_argument("--top-k", type=int, default=4, help="Number of chunks to retrieve")
+
     p_inspect = sub.add_parser("inspect", help="Inspect ingested courses and documents in DB.")
     p_inspect.add_argument("--course", "-c", default=None, help="Filter by course code")
 
@@ -355,6 +393,8 @@ def main() -> None:
             ),
             plan_only=args.plan,
         )
+    elif args.command == "chat":
+        cmd_chat(args.course, args.thread_id, args.top_k)
     elif args.command == "ask":
         cmd_ask(
             query=args.query,

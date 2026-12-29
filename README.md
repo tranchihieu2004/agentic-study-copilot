@@ -112,23 +112,24 @@
 
 **Hiện tại (chỉ vector)** — `app/nodes/graph.py`:
 ```text
-START → prepare → retrieve → grade ──(có đoạn liên quan)──> generate → END
-                     ^          │
-                     │          ├──(không, còn lượt)──> rewrite ──┐
-                     │          └──(không, hết lượt)──> fallback → END
-                     └────────────────────────────────────────────┘
+START → prepare → [contextualize] → [route] → retrieve → grade ──(có đoạn liên quan)──> generate → END
+                                                 ^          │
+                                                 │          ├──(không, còn lượt)──> rewrite ──┐
+                                                 │          └──(không, hết lượt)──> fallback → END
+                                                 └────────────────────────────────────────────┘
 ```
-- `grade` có hai chế độ, chọn bằng `RAG_GRADER`:
+- `contextualize` chỉ chạy khi thread đã có lượt trước: 1 lần gọi LLM, viết câu hỏi nối tiếp thành câu độc lập (đọc 2 lượt gần nhất). `messages` được lưu trong checkpoint PostgreSQL.
+- `route` chỉ có khi `RAG_RETRIEVER=router`: 1 lần gọi LLM, chọn `vector`, `graph` (chỉ liên kết entity) hoặc `hybrid`. Mặc định `RAG_RETRIEVER=vector`.
+- `grade` có ba chế độ, chọn bằng `RAG_GRADER`:
 
-| | `batch` (mặc định) | `pointwise` (tùy chọn) |
-|---|---|---|
-| Số lần gọi LLM | 1 cho tất cả đoạn | 1 cho mỗi đoạn |
-| Kết quả | giữ / bỏ | điểm 0–3, giữ từ `RAG_MIN_PASSAGE_SCORE=2`, xếp điểm cao lên đầu |
-| Độ dài đoạn được xem | tối đa 200 token | tối đa 512 token |
-| Khi grader lỗi | cho qua mọi đoạn | cho qua đoạn bị lỗi |
+| | `batch` (tùy chọn) | `pointwise` (tùy chọn) | `gate` (mặc định) |
+|---|---|---|---|
+| Số lần gọi LLM | 1 cho tất cả đoạn | 1 cho mỗi đoạn | chấm lần lượt, dừng ở đoạn đạt đầu tiên |
+| Kết quả | giữ / bỏ | điểm 0–3, giữ từ `RAG_MIN_PASSAGE_SCORE=2`, xếp điểm cao lên đầu | có đoạn đạt: giữ **tất cả**, đoạn đạt xếp đầu; không có: từ chối |
+| Độ dài đoạn được xem | tối đa 200 token | tối đa 512 token | tối đa 512 token |
+| Khi grader lỗi | cho qua mọi đoạn | cho qua đoạn bị lỗi | cho qua câu hỏi |
 
 - `rewrite` mặc định tắt (`max_rewrites=0`). `fallback` là câu trả lời cố định bằng Python (0 lần gọi LLM).
-- Chưa có Router node và chưa lưu `messages`.
 - `tools ask` cũng chạy qua graph này, nên **không có đường hỏi đáp nào bỏ qua Grader**.
 
 **Mục tiêu (Phase 4B):**
@@ -185,7 +186,9 @@ Embedding model cũng cần được tải về cache Hugging Face một lần k
 python -m scripts.tools ingest -f data/raw/file.pdf -c CS101
 python -X utf8 -m scripts.tools ask -q "What is Binary Search?" -c CS101   # --doc-id N, --top-k (tối đa 8)
 python -m scripts.tools inspect -c CS101
-RAG_GRADER=pointwise python -X utf8 -m scripts.tools ask -q "..." -c CS101  # chấm từng đoạn
+RAG_GRADER=batch python -X utf8 -m scripts.tools ask -q "..." -c CS101      # hoặc pointwise; mặc định gate
+python -X utf8 -m scripts.tools chat -c CS101 [--thread-id ID]              # hỏi nối tiếp nhiều lượt
+python -X utf8 -m scripts.eval_refusal --grader gate --top-k 4              # đo từ chối, vài phút mỗi câu
 ```
 
 ### Đồ thị
@@ -261,7 +264,27 @@ Bảng trên chỉ tính bước chấm. Nâng ngưỡng giữ đoạn lên 3 đ
 - `pointwise` mất nhiều trang chuẩn hơn. Trong 3 câu được sinh lại để so sánh, một câu `pointwise` từ chối nhầm, một câu trả lời lệch sang code Keras thay vì các bước huấn luyện, một câu cả hai đều yếu.
 - **Thời gian chấm:** `batch` trung bình ~61 s mỗi câu hỏi; `pointwise` ~15 s mỗi đoạn (~1 phút ở `top_k=4`, ~2 phút ở `top_k=8`).
 
-**Quyết định:** giữ `batch` làm mặc định, `pointwise` là tùy chọn.
+**Quyết định lúc đó:** giữ `batch` làm mặc định, `pointwise` là tùy chọn. Đã thay bằng `gate` (bên dưới).
+
+#### Chế độ `gate` (29/12/2026)
+
+Chạy trọn bằng model thật trên cùng 32 câu, vector `top_k=4`, bằng `scripts/eval_refusal.py`:
+
+| | `batch` | `pointwise` | `gate` |
+|---|---|---|---|
+| Từ chối đúng câu ngoài tài liệu (chạy trọn) | 6/14 | 13/14 | **13/14** |
+| Câu trả lời được bị chặn ở bước chấm | 1/18 | 2/18 | 2/18 |
+| Trang chuẩn có trong prompt (*) | 17/27 | 13/27 | 15/27 |
+| Lần gọi chấm mỗi câu (trả lời được / ngoài) | 1 / 1 | 3,6 / 3,9 | 1,7 / 3,7 |
+
+(*) Dựng lại context từ quyết định chấm đã lưu, không sinh lại câu trả lời; dòng `gate` khớp lần chạy thật. Hai dòng 6/14 và 13/14 của `batch`, `pointwise` lấy từ lần đo trước.
+
+- Ở `top_k=8`, ba câu `self-attention`, `GAN`, `BERT` đều bị từ chối.
+- Câu lọt: batch normalization, được chấm 3 điểm cho đoạn chuẩn hóa dữ liệu trong slide RNN, rồi model bịa kèm trích dẫn.
+- Hai câu bị chặn nhầm: `hoc_sau-03` và câu Dijkstra. `gate` chỉ thua `batch` 2 trang chuẩn ở đúng `hoc_sau-03`.
+- Thiết kế `gate` được chọn dựa trên điểm đã lưu của chính 32 câu này, chủ yếu một môn, nên con số có thể lạc quan.
+
+**Quyết định:** `gate` là mặc định. Với ứng dụng học tập, bịa câu trả lời kèm trích dẫn sai tệ hơn chặn nhầm thêm một câu (2/18 so với 1/18 của `batch`). Đổi lại bằng `RAG_GRADER=batch`.
 
 ### 6.4. Ngưỡng điểm E5: không dùng được
 
@@ -286,12 +309,27 @@ Hai phân bố chồng lên nhau. Ngưỡng 0.85 chặn 9/14 câu ngoài nhưng 
 | `CS101` câu TCP bằng tiếng Việt | Grader từ chối | 23.4s |
 
 ### 6.7. Giới hạn đã biết
-- Với grader mặc định, câu ngoài tài liệu cùng lĩnh vực vẫn hay bị bịa kèm trích dẫn sai.
+- Grader mặc định `gate` vẫn có thể lọt câu ngoài tài liệu (batch normalization) và chặn nhầm câu trả lời được. Với `RAG_GRADER=batch`, câu ngoài tài liệu cùng lĩnh vực hay bị bịa kèm trích dẫn sai.
 - Chưa có bước `groundedness check` sau khi sinh câu trả lời.
 - Ở `top_k=4`, đoạn cha bị loại sau khi truy xuất nên grader có thể nhận ít đoạn hơn (câu Dijkstra chỉ còn 2).
 - Grader lỗi thì cho qua đoạn (fail-open).
 - `rewrite` chưa được thử với câu trả lời được nhưng lệch từ ngữ.
 - Câu trả lời tiếng Việt đôi khi lặp lại dòng `Nguồn đã tra cứu`.
+
+---
+
+### 6.8. Router và hội thoại nhiều lượt (29/12/2026)
+
+Truy xuất theo lựa chọn của router, 15 câu `hoc_sau`, có bỏ đoạn cha như trong graph (nên khác bảng 6.2):
+
+| Cách truy xuất | vector | graph | hybrid | router |
+|---|---|---|---|---|
+| Recall@4 | 0.783 | 0.661 | 0.800 | 0.783 |
+| Recall@8 | 0.800 | 0.756 | **0.939** | 0.889 |
+
+Router chọn `vector` 8 câu, `hybrid` 4, `graph` 3, tốn thêm ~7 s mỗi câu và **kém hơn luôn dùng hybrid**. Vì vậy router tắt mặc định.
+
+Hội thoại: đã thử một chuỗi 4 lượt với model thật (câu nối tiếp, câu đổi chủ đề, câu ngoài tài liệu), cả 4 đúng. Khi viết lại câu hỏi phải xóa cache prompt của llama.cpp (`reset_prompt_cache`), nếu không cùng một prompt có lúc giữ nguyên chữ "nó". Mới thử ít trường hợp.
 
 ---
 
@@ -303,7 +341,7 @@ Hai phân bố chồng lên nhau. Ngưỡng 0.85 chặn 9/14 câu ngoài nhưng 
 | Hỏi đáp bằng tìm kiếm vector (LangChain) | 23/12/2026 | ✅ Xong |
 | Luồng LangGraph cơ bản: tìm → chấm → trả lời | 26/12/2026 | ✅ Xong |
 | Đồ thị khái niệm + truy xuất hybrid | 28/12/2026 | ✅ Xong bản đầu |
-| Grader chấm từng đoạn | 29/12/2026 | ✅ Xong (tùy chọn bật) |
+| Grader chấm từng đoạn | 29/12/2026 | ✅ Xong (`gate` là mặc định) |
 | Từ chối đúng câu hỏi ngoài tài liệu | 01/01/2027 | ⏳ Dự kiến |
 | LangGraph đầy đủ: router chọn vector / graph / hybrid | 08/01/2027 | ⏳ Dự kiến |
 | Nhớ hội thoại nhiều lượt + tạo quiz | 15/01/2027 | ⏳ Dự kiến |

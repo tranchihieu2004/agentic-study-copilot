@@ -171,6 +171,20 @@ Return only JSON matching the schema.""",
     ]
 )
 
+# Turns a follow-up into a question that retrieval and grading can read on its own
+CONTEXTUALIZE_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            """Rewrite the last question so that it can be understood without the conversation.
+Replace words such as "it", "that", "nó" or "cái đó" with what they refer to.
+If the last question is already complete or starts a new topic, return it unchanged.
+Do not answer it. Return only the question, in the language of the last question.""",
+        ),
+        ("human", "Conversation:\n{history}\n\nLast question: {query}"),
+    ]
+)
+
 BATCH_GRADER_PROMPT = ChatPromptTemplate.from_messages(
     [
         (

@@ -39,6 +39,10 @@ def _meter_llm() -> list[dict]:
 
 
 def _describe(node: str, values: dict) -> str:
+    if node == "contextualize":
+        return f"question -> {values['standalone_query']!r}"
+    if node == "route":
+        return f"route {values['route']}"
     if node == "retrieve":
         docs = values["documents"]
         top = f", top score {docs[0]['score']:.3f}" if docs else ""

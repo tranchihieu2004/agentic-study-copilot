@@ -12,10 +12,10 @@
 | Hỏi đáp bằng tìm kiếm vector (LangChain) | 23/12/2026 | ✅ Xong |
 | Luồng LangGraph cơ bản: tìm → chấm → trả lời | 26/12/2026 | ✅ Xong |
 | Đồ thị khái niệm + truy xuất hybrid | 28/12/2026 | ✅ Xong bản đầu |
-| Grader chấm từng đoạn | 29/12/2026 | ✅ Xong (tùy chọn bật) |
-| Từ chối đúng câu hỏi ngoài tài liệu | 01/01/2027 | ⏳ Dự kiến |
-| LangGraph đầy đủ: router chọn vector / graph / hybrid | 08/01/2027 | ⏳ Dự kiến |
-| Nhớ hội thoại nhiều lượt + tạo quiz | 15/01/2027 | ⏳ Dự kiến |
+| Grader chấm từng đoạn | 29/12/2026 | ✅ Xong (`gate` là mặc định) |
+| Từ chối đúng câu hỏi ngoài tài liệu | 29/12/2026 | ✅ Xong bản đầu (`gate`, mặc định) |
+| LangGraph đầy đủ: router chọn vector / graph / hybrid | 29/12/2026 | ✅ Router xong bản đầu (tắt mặc định) |
+| Nhớ hội thoại nhiều lượt + tạo quiz | 15/01/2027 | ⏳ Hội thoại xong bản đầu, còn quiz |
 | Đánh giá 50–100 câu + báo cáo cuối | 22/01/2027 | ⏳ Dự kiến |
 
 Ngày dự kiến là đề xuất, có thể xê dịch. Chi tiết từng phần ở các mục bên dưới.
@@ -197,6 +197,8 @@ Ngày dự kiến là đề xuất, có thể xê dịch. Chi tiết từng ph�
 - [x] `temperature=0.0` cho bước chấm và bước trả lời không thinking
 - [x] Đánh giá 32 câu: chạy trọn ở `top_k=4`, từ chối đúng câu ngoài tài liệu `6/14` (batch) → `13/14` (pointwise); trang chuẩn giữ được ở bước chấm `17/18` → `13/18` (chi tiết: README mục 6)
 - [x] Thử ngưỡng điểm E5: loại, vì hai phân bố chồng lên nhau
+- [x] Chế độ `gate` (`RAG_GRADER=gate`): từ chối đúng `13/14`, gọi chấm 1,7 lần cho câu trả lời được; đo bằng `scripts/eval_refusal.py` *(29/12/2026)*
+- [x] Chọn `gate` làm grader mặc định: chấp nhận chặn nhầm `2/18` thay vì `1/18` để từ chối đúng `13/14` *(29/12/2026)*
 - [ ] `groundedness check` sau khi sinh câu trả lời
 - [ ] Sửa lỗi ở `top_k=4`: loại đoạn cha sau khi truy xuất làm thiếu đoạn
 - [ ] Giảm số trang chuẩn bị `pointwise` bỏ sót, rồi chốt grader mặc định (nếu chọn `pointwise` phải thêm ngoại lệ số lượt gọi LLM cho nhánh vector)
@@ -206,8 +208,8 @@ Ngày dự kiến là đề xuất, có thể xê dịch. Chi tiết từng ph�
 
 ## Phase 4B — Full LangGraph Agent Workflow — [TODO — 02/01–08/01/2027]
 
-- [ ] Cắm KG/hybrid retriever vào node `retrieve` sẵn có của Phase 4A
-- [ ] Router `vector|graph|hybrid` (rule-based trước, LLM nếu cần)
+- [x] Cắm entity/hybrid retriever vào node `retrieve` (`RAG_RETRIEVER=vector|hybrid|router`) *(29/12/2026)*
+- [x] Router `vector|graph|hybrid` bằng LLM; đo trên 15 câu kém hơn luôn dùng hybrid nên tắt mặc định *(29/12/2026)*
 - [ ] Evidence Validation
 - [ ] Thử `rewrite` với câu trả lời được nhưng lệch từ ngữ trước khi đổi mặc định `max_rewrites`
 - [ ] Xem lại hành vi fail-open của Grader
@@ -217,7 +219,8 @@ Ngày dự kiến là đề xuất, có thể xê dịch. Chi tiết từng ph�
 
 ## Phase 5 — Memory, Study Features & Evaluation — [TODO — 09/01–22/01/2027]
 
-- [ ] `messages` / Summarizer (hội thoại nhiều lượt)
+- [x] `messages` + viết lại câu hỏi nối tiếp, lệnh `tools chat` *(29/12/2026)*
+- [ ] Summarizer cho hội thoại dài (hiện chỉ đọc 2 lượt gần nhất)
 - [ ] Quiz Generator
 - [ ] (Tùy chọn) cờ `skip_grade` để so sánh A/B baseline với graph có Grader (chưa tồn tại)
 - [ ] Đánh giá 50–100 câu hỏi

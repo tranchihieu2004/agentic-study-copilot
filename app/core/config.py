@@ -56,11 +56,16 @@ class Settings(BaseSettings):
     rag_chunk_token_cap: int = 700  # largest parent section expanded in place of its child
     rag_min_score: float | None = None  # E5 cosine similarity cutoff; None = off
 
-    # Grading and answering. "pointwise" costs one LLM call per passage (Phase 3D)
-    rag_grader: Literal["batch", "pointwise"] = "batch"
+    # Grading and answering. "gate" scores passages until one passes and then keeps them
+    # all: inventing an answer with a false citation is worse here than refusing one
+    # answerable question more than "batch" (one call) does. "pointwise" scores every one
+    rag_grader: Literal["batch", "pointwise", "gate"] = "gate"
     rag_min_passage_score: int = 2  # pointwise scores 0-3; a passage is kept from this one
     rag_grade_temperature: float = 0.0
     rag_answer_temperature: float = 0.0  # non-thinking answers from course passages
+
+    # "router" costs one LLM call per question to pick vector, graph or hybrid
+    rag_retriever: Literal["vector", "hybrid", "router"] = "vector"
 
     # Local Embedding & OCR
     embedding_model: str = "intfloat/multilingual-e5-small"

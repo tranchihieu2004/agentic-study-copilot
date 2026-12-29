@@ -63,6 +63,12 @@ class Fakes:
         self.searches, self.prompts, self.generated, self.caps = [], [], [], []
         self.rewrites = 0
         self.fail_generation = False
+        self.standalone = ""  # reply of the contextualize call; empty keeps the question
+        self.contexts = []
+
+    def contextualize(self, messages):
+        self.contexts.append(messages[-1].content)
+        return self.standalone
 
     def search(self, *, query, course_id, document_id, top_k):
         self.searches.append((query, document_id))
@@ -91,6 +97,9 @@ class Fakes:
         return value
 
     def graph(self, **kwargs):
+        kwargs.setdefault("contextualize", self.contextualize)
+        kwargs.setdefault("retriever", "vector")  # whatever .env says
+        kwargs.setdefault("grader", "batch")
         return build_graph(
             search=self.search,
             grade=self.grade,
@@ -178,7 +187,7 @@ def test_one_shot() -> None:
     def ask(fakes: Fakes) -> rag_qa.RagAnswer:
         return answer_with_vector_rag(
             "q", document_id=9, search=fakes.search, grade=fakes.grade, rewrite=fakes.rewrite,
-            generate=fakes.generate, truncate=fakes.truncate,
+            generate=fakes.generate, truncate=fakes.truncate, retriever="vector", grader="batch",
         )
 
     fakes = Fakes({"q": [1, 2]}, [[]])
@@ -311,6 +320,109 @@ def test_pointwise() -> None:
           and state["error"].startswith("grader_failed"))
 
 
+def test_gate() -> None:
+    check("the gate is the default grader", Settings.model_fields["rag_grader"].default == "gate")
+    fakes = Fakes({"q": [1, 2, 3]}, [])
+    scores = [1, 2]  # a third call would raise IndexError and be recorded as a failure
+    state = fakes.graph(grader="gate", score=lambda m: scores.pop(0)).invoke(
+        new_turn("q"), context=GraphContext())
+    check("the gate stops at the first passing hit, keeps every hit and puts that one first",
+          state["error"] is None and not scores
+          and [d["chunk_id"] for d in state["graded_documents"]] == [2, 1, 3]
+          and fakes.generated == [("q", [2, 1, 3], False)])
+
+    fakes = Fakes({"q": [1, 2]}, [])
+    calls: list[int] = []
+    state = fakes.graph(grader="gate", score=lambda m: calls.append(1) or 1).invoke(
+        new_turn("q"), context=GraphContext())
+    check("the gate refuses after scoring every hit, with no generation",
+          len(calls) == 2 and fakes.generated == []
+          and state["answer"] == insufficient_context_reply("q"))
+
+    def broken(messages):
+        raise ValueError("no score")
+
+    state = Fakes({"q": [1, 2]}, []).graph(grader="gate", score=broken).invoke(
+        new_turn("q"), context=GraphContext())
+    check("a failed gate score lets the question through and records the failure",
+          [d["chunk_id"] for d in state["graded_documents"]] == [1, 2]
+          and state["error"].startswith("grader_failed"))
+
+    fakes = Fakes({"q": [1, 2], "rewritten": [2, 3]}, [])
+    scores = [0, 0, 3]
+    state = fakes.graph(grader="gate", score=lambda m: scores.pop(0)).invoke(
+        new_turn("q"), context=GraphContext(max_rewrites=1))
+    check("after a rewrite the gate scores only the new hit",
+          not scores and [d["chunk_id"] for d in state["graded_documents"]] == [3])
+
+
+def test_memory() -> None:
+    fakes = Fakes({"q": [1], "Tree traversal in graphs?": [2]}, [[1], [1], [1]])
+    app = fakes.graph(checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "talk"}}
+    state = app.invoke(new_turn("q"), config)
+    check("the first turn makes no contextualize call and records both messages",
+          fakes.contexts == []
+          and [(m.type, m.text) for m in state["messages"]] == [("human", "q"), ("ai", "answer to q")])
+
+    fakes.standalone = '"Tree traversal in graphs?"\n'
+    state = app.invoke(new_turn("and it?"), config)
+    check("a follow-up is searched, graded and answered as the standalone question",
+          fakes.searches[-1][0] == "Tree traversal in graphs?"
+          and fakes.prompts[-1].startswith("Question: Tree traversal in graphs?\n")
+          and fakes.generated[-1][0] == "Tree traversal in graphs?")
+    check("contextualize reads the earlier turns, and history keeps what the user typed",
+          "User: q\nAssistant: answer to q" in fakes.contexts[0]
+          and state["messages"][-2].text == "and it?" and len(state["messages"]) == 4)
+
+    fakes.standalone, fakes.hits = "", {}
+    state = app.invoke(new_turn("unknown"), config)
+    check("an empty rewrite keeps the question, and a refusal is remembered too",
+          fakes.searches[-1][0] == "unknown" and state["standalone_query"] is None
+          and state["messages"][-1].text == insufficient_context_reply("unknown"))
+
+    for number in range(5):
+        app.invoke(new_turn(f"later {number}"), config)
+    check("only the last two exchanges are sent to the model",
+          fakes.contexts[-1].count("User: ") == 2 and "later 3" in fakes.contexts[-1]
+          and "later 1" not in fakes.contexts[-1])
+
+
+def test_router() -> None:
+    class Entity:
+        def __init__(self, hits):
+            self.hits = hits
+
+        def retrieve(self, query, course_id, document_id=None, top_k=5):
+            return [chunk(i) for i in self.hits]
+
+    def ask(route, entity, course_id=1):
+        fakes = Fakes({"q": [1]}, [[1]])
+        app = fakes.graph(retriever="router", route=route, entity=entity,
+                          checkpointer=InMemorySaver())
+        config = {"configurable": {"thread_id": "r"}}
+        nodes, state = [], None
+        for update in app.stream(new_turn("q", course_id), config, stream_mode="updates"):
+            nodes += list(update)
+        state = app.get_state(config).values
+        return nodes, state, [d["chunk_id"] for d in state["documents"]]
+
+    nodes, state, ids = ask(lambda m: "graph", Entity([7, 8]))
+    check("route graph: the router runs before retrieval and only the entity links are used",
+          nodes[:3] == ["prepare", "route", "retrieve"] and state["route"] == "graph" and ids == [7, 8])
+    check("route graph with no linked page falls back to vector search",
+          ask(lambda m: "graph", Entity([]))[2] == [1])
+    check("route graph without a course is vector search",
+          ask(lambda m: "graph", Entity([7]), course_id=None)[2] == [1])
+    check("route vector ignores the entity links", ask(lambda m: "vector", Entity([7]))[2] == [1])
+    check("route hybrid fuses both rankings", ask(lambda m: "hybrid", Entity([7]))[2] == [1, 7])
+
+    def broken(messages):
+        raise ValueError("no route")
+
+    check("a failed router uses vector search", ask(broken, Entity([7]))[1]["route"] == "vector")
+
+
 def test_database_helpers() -> None:
     password = "two words 'quoted' \\ slash"
     info = conninfo_to_dict(Settings(postgres_password=password).psycopg_conninfo)
@@ -336,6 +448,9 @@ def main() -> None:
     test_checkpoints()
     test_generation()
     test_pointwise()
+    test_gate()
+    test_memory()
+    test_router()
     test_database_helpers()
     if FAILED:
         raise SystemExit(f"{len(FAILED)} check(s) FAILED")
