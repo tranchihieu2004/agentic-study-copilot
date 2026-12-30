@@ -2,7 +2,7 @@
 
 > **Mục tiêu:** Dự án **học thuật** để tìm hiểu và thực hành **LangChain + LangGraph**, qua một trợ lý học tập cho tài liệu **Khoa học Máy tính (PDF, Word `.docx`, Slides `.pptx`, Markdown)**. Mặc định chạy local bằng **Qwen3-8B (GGUF, llama.cpp)** và dùng **PostgreSQL (`pgvector` + Graph tables + Checkpointer)** làm trung tâm dữ liệu.
 
-**Trạng thái (29/12/2026):** Phase 1, Phase 2, LLM Refactor và Phase 4A đã xong. Phase 3 đã có đồ thị **Entity ↔ Chunk** và hybrid retrieval v1 (bật bằng `RAG_RETRIEVER=hybrid`, mặc định vẫn là vector); quan hệ có kiểu (typed relations) tạm hoãn. Grader mặc định là `gate` để từ chối câu ngoài tài liệu. Router và hội thoại nhiều lượt đã có bản đầu. **Còn lại:** `gate` vẫn lọt một số câu (xem mục 6), Evidence Validation, quiz và đánh giá đầy đủ. Tiến độ và khung thời gian: [TODO.md](TODO.md).
+**Trạng thái (30/12/2026):** Phase 1, Phase 2, LLM Refactor và Phase 4A đã xong. Phase 3 đã có đồ thị **Entity ↔ Chunk** và hybrid retrieval v1 (bật bằng `RAG_RETRIEVER=hybrid`, mặc định vẫn là vector); quan hệ có kiểu (typed relations) tạm hoãn. Grader mặc định là `gate` để từ chối câu ngoài tài liệu. Router và hội thoại nhiều lượt đã có bản đầu. Đã có bộ đánh giá 72 câu trên 4 môn; theo số đo, giữ vector `top_k=4` (mục 6.9). **Còn lại:** `gate` vẫn lọt và chặn nhầm một số câu, Evidence Validation, quiz, test hội thoại và báo cáo cuối. Tiến độ: [TODO.md](TODO.md), thứ tự các bước tới: [roadmap_next_steps.md](roadmap_next_steps.md).
 
 ---
 
@@ -158,7 +158,7 @@ docs/             phase3b_graph_builder_design.md
 data/             raw/, parsed_md/, extracted_images/, ocr_cache/, eval/ (không nằm trong git)
 model/            file GGUF và vietocr/ (không nằm trong git)
 ```
-Chưa có: Evidence Validation (Phase 4B); summarizer, quiz và bộ đánh giá đầy đủ (Phase 5).
+Chưa có: Evidence Validation (Phase 4B); summarizer, quiz và báo cáo đánh giá cuối (Phase 5).
 
 ---
 
@@ -190,6 +190,8 @@ python -m scripts.tools inspect -c CS101
 RAG_GRADER=batch python -m scripts.tools ask -q "..." -c CS101      # hoặc pointwise; mặc định gate
 python -m scripts.tools chat -c CS101 [--thread-id ID]              # hỏi nối tiếp nhiều lượt
 python -m scripts.eval_refusal --grader gate --top-k 4              # đo từ chối, vài phút mỗi câu
+RAG_RETRIEVER=hybrid python -m scripts.eval_refusal --top-k 8      # cùng bộ câu, truy hồi hybrid
+python -I scripts/check_eval_questions.py --pdf-dir DIR --questions FILE  # FILE chỉ chứa câu của một môn
 ```
 
 ### Đồ thị
@@ -218,7 +220,7 @@ python -m scripts.test_vector_rag           # model thật; chạy test_ingestio
 
 ## 6. Kết quả đánh giá thực tế
 
-Đo trên i3-1125G4 với `Qwen3-8B-Q4_K_M`, tài liệu môn học thật, ngày 28–29/12/2026. Mỗi trường hợp sinh câu trả lời chỉ chạy **một lần**; chất lượng câu trả lời do người phát triển (kèm trợ lý AI) tự đọc, **không chấm mù**.
+Đo trên i3-1125G4 với `Qwen3-8B-Q4_K_M`, tài liệu môn học thật, ngày 28–30/12/2026. Mỗi trường hợp sinh câu trả lời chỉ chạy **một lần**; chất lượng câu trả lời do người phát triển (kèm trợ lý AI) tự đọc, **không chấm mù**.
 
 ### 6.1. Dữ liệu trong DB
 
@@ -240,7 +242,7 @@ python -m scripts.test_vector_rag           # model thật; chạy test_ingestio
 | **vector + entity** | **0.800** | **0.867** | **0.939** | **0.867** |
 | vector + BM25 (đối chứng) | 0.733 | 0.789 | 0.833 | 0.812 |
 
-Trọng số fusion được chỉnh **trên chính 15 câu này**, nên con số có thể lạc quan hơn thực tế. Chưa đo trên 3 môn còn lại.
+Trọng số fusion được chỉnh **trên chính 15 câu này**, nên con số có thể lạc quan hơn thực tế. Đo trọn đến câu trả lời trên cả 4 môn ở mục 6.9.
 
 **Ở mức câu trả lời** (`temperature=0.7`): với 4 câu khó ở `top_k=8`, hybrid đưa được 7/11 trang chuẩn vào ngữ cảnh so với 5/11 của vector. Với 3 câu ngoài tài liệu, hai cách từ chối như nhau: 2/3 ở `top_k=4`, 1/3 ở `top_k=8`. Vì vậy hybrid **chưa được bật mặc định**.
 
@@ -310,11 +312,12 @@ Hai phân bố chồng lên nhau. Ngưỡng 0.85 chặn 9/14 câu ngoài nhưng 
 | `CS101` câu TCP bằng tiếng Việt | Grader từ chối | 23.4s |
 
 ### 6.7. Giới hạn đã biết
-- Grader mặc định `gate` vẫn có thể lọt câu ngoài tài liệu (batch normalization) và chặn nhầm câu trả lời được. Với `RAG_GRADER=batch`, câu ngoài tài liệu cùng lĩnh vực hay bị bịa kèm trích dẫn sai.
+- Grader mặc định `gate` vẫn lọt câu ngoài tài liệu (3/36: batch normalization, chu trình Euler, sắc số) và chặn nhầm câu trả lời được (8/36: 4 do truy hồi trượt, 4 do chấm thấp). Với `RAG_GRADER=batch`, câu ngoài tài liệu cùng lĩnh vực hay bị bịa kèm trích dẫn sai.
 - Chưa có bước `groundedness check` sau khi sinh câu trả lời.
 - Ở `top_k=4`, đoạn cha bị loại sau khi truy xuất nên grader có thể nhận ít đoạn hơn (câu Dijkstra chỉ còn 2).
 - Grader lỗi thì cho qua đoạn (fail-open).
-- `rewrite` chưa được thử với câu trả lời được nhưng lệch từ ngữ.
+- Vòng viết lại câu hỏi (`max_rewrites=1`) đã thử trên 5 câu, một lần: cứu 0/2 câu chặn nhầm và làm câu ngoài tài liệu chậm hơn, nên vẫn tắt.
+- Câu trả lời có lúc lẫn tiếng Trung (1 trong 288 lần chạy ở mục 6.9, cấu hình hybrid `top_k=8`).
 - Câu trả lời tiếng Việt đôi khi lặp lại dòng `Nguồn đã tra cứu`.
 
 ---
@@ -332,6 +335,36 @@ Router chọn `vector` 8 câu, `hybrid` 4, `graph` 3, tốn thêm ~7 s mỗi câ
 
 Hội thoại: đã thử một chuỗi 4 lượt với model thật (câu nối tiếp, câu đổi chủ đề, câu ngoài tài liệu), cả 4 đúng. Khi viết lại câu hỏi phải xóa cache prompt của llama.cpp (`reset_prompt_cache`), nếu không cùng một prompt có lúc giữ nguyên chữ "nó". Mới thử ít trường hợp.
 
+### 6.9. Chốt `top_k` và kiểu truy hồi trên 72 câu (30/12/2026)
+
+Bộ 72 câu trên 4 môn: 36 câu trả lời được, 36 câu ngoài tài liệu (gồm câu "bẫy gần": thuật ngữ có xuất hiện nhưng không được giải thích). Câu hỏi soạn kèm trợ lý AI, người phát triển duyệt. Grader `gate`, `temperature=0.0`, xóa cache prompt trước mỗi câu, mỗi cấu hình chạy trọn **một lần**, không lỗi grader.
+
+| Cấu hình | Từ chối đúng | Trả lời câu trong tài liệu | Trang chuẩn truy hồi được (\*) | Trang chuẩn vào prompt | Giây/câu (trung vị) |
+|---|---|---|---|---|---|
+| **vector `top_k=4`** | **33/36** | 28/36 | 32/57 | 26/57 | 91 |
+| vector `top_k=8` | 31/36 | 31/36 | 38/57 | 32/57 | 163 |
+| hybrid `top_k=8` | 29/36 | 31/36 | 44/57 | 35/57 | 176 |
+| hybrid `top_k=4` | 31/36 | 29/36 | 36/57 | 29/57 | 85 |
+
+(\*) Chỉ bước truy hồi, không gọi LLM. Trang chuẩn tính trên 35 câu (một câu chưa gắn trang).
+
+Theo môn (từ chối đúng · trả lời):
+
+| Cấu hình | `hoc_sau` | OOP | Đồ thị | AI |
+|---|---|---|---|---|
+| vector `top_k=4` | 12/13 · 14/15 | 7/7 · 6/8 | 6/8 · 4/7 | 8/8 · 4/6 |
+| vector `top_k=8` | 12/13 · 14/15 | 6/7 · 7/8 | 5/8 · 6/7 | 8/8 · 4/6 |
+| hybrid `top_k=8` | 12/13 · 14/15 | 5/7 · 7/8 | 4/8 · 6/7 | 8/8 · 4/6 |
+| hybrid `top_k=4` | 12/13 · 13/15 | 6/7 · 7/8 | 5/8 · 5/7 | 8/8 · 4/6 |
+
+**Quyết định: giữ vector `top_k=4`.** Quy tắc ghi trước khi chạy: loại cấu hình từ chối đúng ít hơn mốc (vector `top_k=4`) quá 1 câu, vì bịa kèm trích dẫn tệ hơn chặn nhầm. Ba cấu hình còn lại đều bị loại.
+
+- Chênh lệch nhỏ: `top_k=8` trả lời thêm 3 câu và lọt thêm 2 câu; cỡ mẫu này không phân biệt được bằng thống kê.
+- "Trả lời" chưa phải "trả lời đúng": mới đọc tay một phần, chưa chấm theo ý chính.
+- Trang chuẩn là số đếm thấp: vài câu trả lời đúng từ trang khác.
+- `gate` được thiết kế trên `hoc_sau`. Trên ba môn còn lại, vector `top_k=4` chỉ trả lời 14/21 câu.
+- Số ở đây không so trực tiếp được với mục 6.3 (bộ câu khác, có xóa cache prompt).
+
 ---
 
 ## 7. Lộ trình: phần nào xong lúc nào
@@ -345,8 +378,11 @@ Hội thoại: đã thử một chuỗi 4 lượt với model thật (câu nối
 | Grader chấm từng đoạn | 29/12/2026 | ✅ Xong (`gate` là mặc định) |
 | Từ chối đúng câu hỏi ngoài tài liệu | 29/12/2026 | ✅ Xong bản đầu (`gate`, mặc định) |
 | LangGraph đầy đủ: router chọn vector / graph / hybrid | 29/12/2026 | ✅ Router xong bản đầu (tắt mặc định) |
-| Nhớ hội thoại nhiều lượt + tạo quiz | 15/01/2027 | ⏳ Hội thoại xong bản đầu, còn quiz |
-| Đánh giá 50–100 câu + báo cáo cuối | 22/01/2027 | ⏳ Dự kiến |
+| Bộ đánh giá 72 câu trên 4 môn | 29/12/2026 | ✅ Xong |
+| Chốt `top_k` và kiểu truy hồi theo số đo | 30/12/2026 | ✅ Xong (vector, `top_k=4`) |
+| Tạo quiz (LangGraph `interrupt()`) | 15/01/2027 | ⏳ Dự kiến |
+| Test hội thoại nhiều lượt với model thật | 18/01/2027 | ⏳ Dự kiến (hội thoại đã có bản đầu) |
+| README và báo cáo cuối | 22/01/2027 | ⏳ Dự kiến |
 
 Tạm hoãn, chưa xếp lịch: quan hệ có kiểu trong đồ thị (typed relations) và duyệt đồ thị bằng NetworkX.
 

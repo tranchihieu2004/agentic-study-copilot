@@ -15,8 +15,11 @@
 | Grader chấm từng đoạn | 29/12/2026 | ✅ Xong (`gate` là mặc định) |
 | Từ chối đúng câu hỏi ngoài tài liệu | 29/12/2026 | ✅ Xong bản đầu (`gate`, mặc định) |
 | LangGraph đầy đủ: router chọn vector / graph / hybrid | 29/12/2026 | ✅ Router xong bản đầu (tắt mặc định) |
-| Nhớ hội thoại nhiều lượt + tạo quiz | 15/01/2027 | ⏳ Hội thoại xong bản đầu, còn quiz |
-| Đánh giá 50–100 câu + báo cáo cuối | 22/01/2027 | ⏳ Dự kiến |
+| Bộ đánh giá 72 câu trên 4 môn | 29/12/2026 | ✅ Xong |
+| Chốt `top_k` và kiểu truy hồi theo số đo | 30/12/2026 | ✅ Xong (vector, `top_k=4`) |
+| Tạo quiz (LangGraph `interrupt()`) | 15/01/2027 | ⏳ Dự kiến |
+| Test hội thoại nhiều lượt với model thật | 18/01/2027 | ⏳ Dự kiến (hội thoại đã có bản đầu) |
+| README và báo cáo cuối | 22/01/2027 | ⏳ Dự kiến |
 
 Ngày dự kiến là đề xuất, có thể xê dịch. Chi tiết từng phần ở các mục bên dưới.
 
@@ -190,7 +193,7 @@ Ngày dự kiến là đề xuất, có thể xê dịch. Chi tiết từng ph�
 - [x] `scripts/import_entity_graph.py`: nạp đồ thị trích xuất trên Colab cho 4 môn (359 / 384 / 339 / 167 entity)
 - [x] `graph_retriever.py` + `hybrid_retriever.py` (weighted RRF, giữ 3 hạng đầu của vector), `scripts/ab_retrieval.py`
 - [x] A/B trên 15 câu `hoc_sau`: Recall@8 `0.833 → 0.939`, MRR@8 giữ `0.867` (chỉnh trọng số trên cùng bộ câu)
-- [ ] Hybrid chưa bật mặc định (chọn bằng `RAG_RETRIEVER=hybrid`); chưa A/B trên 3 môn còn lại
+- [x] So vector và hybrid trọn đến câu trả lời trên cả 4 môn: hybrid lấy được nhiều trang chuẩn hơn nhưng lọt nhiều câu ngoài tài liệu hơn, nên vẫn mặc định vector (chọn bằng `RAG_RETRIEVER=hybrid`) *(30/12/2026)*
 
 ### 3D: chất lượng grader và từ chối — [ĐANG LÀM]
 - [x] Grader `pointwise` (điểm 0–3, giữ từ 2), bật bằng `RAG_GRADER=pointwise` *(29/12/2026)*
@@ -202,16 +205,17 @@ Ngày dự kiến là đề xuất, có thể xê dịch. Chi tiết từng ph�
 - [ ] `groundedness check` sau khi sinh câu trả lời
 - [ ] Sửa lỗi ở `top_k=4`: loại đoạn cha sau khi truy xuất làm thiếu đoạn
 - [ ] Giảm số câu `gate` chặn nhầm và câu ngoài tài liệu còn lọt (không sa lầy vào chỉnh grader)
-- [ ] Thêm câu ngoài tài liệu cho 3 môn còn lại (hiện gần như chỉ có `hoc_sau`)
+- [x] Thêm câu ngoài tài liệu cho 3 môn còn lại; bộ đánh giá 72 câu (36 trả lời được, 36 ngoài tài liệu) *(29/12/2026)*
+- [x] Chốt vector `top_k=4`: từ chối đúng `33/36`, trả lời `28/36` (chi tiết: README mục 6.9) *(30/12/2026)*
 
 ---
 
-## Phase 4B — Full LangGraph Agent Workflow — [ĐANG LÀM — đến 08/01/2027]
+## Phase 4B — Full LangGraph Agent Workflow — [ĐANG LÀM — phần còn lại chưa xếp lịch]
 
 - [x] Cắm entity/hybrid retriever vào node `retrieve` (`RAG_RETRIEVER=vector|hybrid|router`) *(29/12/2026)*
 - [x] Router `vector|graph|hybrid` bằng LLM; đo trên 15 câu kém hơn luôn dùng hybrid nên tắt mặc định *(29/12/2026)*
 - [ ] Evidence Validation
-- [ ] Thử `rewrite` với câu trả lời được nhưng lệch từ ngữ trước khi đổi mặc định `max_rewrites`
+- [x] Thử `rewrite` trên 5 câu (một lần): cứu 0/2 câu chặn nhầm nên giữ `max_rewrites=0` *(29/12/2026)*
 - [ ] Xem lại hành vi fail-open của Grader
 - [ ] Script kiểm thử End-to-End Hybrid GraphRAG
 
@@ -221,9 +225,11 @@ Ngày dự kiến là đề xuất, có thể xê dịch. Chi tiết từng ph�
 
 - [x] `messages` + viết lại câu hỏi nối tiếp, lệnh `tools chat` *(29/12/2026)*
 - [ ] Summarizer cho hội thoại dài (hiện chỉ đọc 2 lượt gần nhất)
-- [ ] Quiz Generator
+- [ ] Quiz (subgraph: người học gõ chủ đề, `interrupt()`, code chấm đáp án và gắn trích dẫn)
+- [ ] Test hội thoại nhiều lượt với model thật
 - [ ] (Tùy chọn) cờ `skip_grade` để so sánh A/B baseline với graph có Grader (chưa tồn tại)
-- [ ] Đánh giá 50–100 câu hỏi
+- [x] Bộ đánh giá 72 câu và so sánh cấu hình truy hồi *(30/12/2026)*
+- [ ] Chấm nội dung câu trả lời theo ý chính; README và báo cáo cuối kèm sơ đồ LangGraph
 - [ ] (Tùy chọn) `tsvector`/BM25: A/B hiện tại chưa cho thấy BM25 giúp ích trên `hoc_sau`
 
 ---
@@ -270,4 +276,5 @@ python -m scripts.test_langgraph_rag --resume --thread-id <id>
 python -m scripts.tools ask -q "What is Binary Search?" -c CS101 --top-k 4   # tối đa 8
 python -m scripts.tools chat -c hoc_sau                                      # hỏi nối tiếp
 python -m scripts.eval_refusal --grader gate --top-k 4                      # đo từ chối
+RAG_RETRIEVER=hybrid python -m scripts.eval_refusal --top-k 8              # so hybrid
 ```
