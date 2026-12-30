@@ -60,7 +60,7 @@ def main() -> None:
     parser.add_argument("--query", "-q", help="Question text")
     parser.add_argument("--course", "-c", default="OS101")
     parser.add_argument("--doc-id", type=int, default=None)
-    parser.add_argument("--top-k", type=int, default=5, help="Chunks to retrieve (max 8)")
+    parser.add_argument("--top-k", type=int, default=4, help="Chunks to retrieve (max 8)")
     parser.add_argument("--max-rewrites", type=int, choices=(0, 1, 2), default=0)
     parser.add_argument("--think", action="store_true", help="Thinking mode for the answer only")
     parser.add_argument("--thread-id", default=None, help="Reuse a LangGraph thread")

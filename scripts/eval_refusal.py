@@ -2,9 +2,11 @@
 
     python -m scripts.eval_refusal --grader gate --top-k 4
     python -m scripts.eval_refusal --grader gate --top-k 8 --ids hoc_sau-16 hoc_sau-17
+    RAG_RETRIEVER=hybrid python -m scripts.eval_refusal --top-k 8
 
 Takes minutes per question on CPU. A gold page counts as found when a context block
-starts on it, so a parent block can make that number too low.
+starts on it, so a parent block can make that number too low. The llama.cpp prompt cache
+is reset before every question, so a result does not depend on the question before it.
 """
 
 import argparse
@@ -13,8 +15,10 @@ import logging
 import time
 from pathlib import Path
 
+from app.core.config import get_settings
 from app.database.repositories.course_repo import CourseRepository
 from app.database.session import get_db_session
+from app.llm.model import reset_prompt_cache
 from app.llm.prompts import insufficient_context_reply
 from app.nodes.graph import _default_score, build_graph
 from app.nodes.state import GraphContext, new_turn
@@ -65,13 +69,16 @@ def main() -> None:
         scored.append(value)
         return value
 
-    app = build_graph(top_k=args.top_k, grader=args.grader, score=score)
+    retriever = get_settings().rag_retriever
+    app = build_graph(top_k=args.top_k, grader=args.grader, score=score, retriever=retriever)
     args.output.mkdir(parents=True, exist_ok=True)
-    path = args.output / f"refusal-{args.grader}-k{args.top_k}-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+    name = f"refusal-{args.grader}-{retriever}-k{args.top_k}-{time.strftime('%Y%m%d-%H%M%S')}"
+    path = args.output / f"{name}.jsonl"
     records = []
     with path.open("w", encoding="utf-8") as out:
         for row in rows:
             scored.clear()
+            reset_prompt_cache()
             started = time.perf_counter()
             state = app.invoke(new_turn(row["question"], courses[row["course"]]),
                                context=GraphContext())
@@ -79,7 +86,7 @@ def main() -> None:
             in_context = gold & {(d["file_name"], d["page_number"])
                                  for d in state["context_documents"]}
             record = {
-                "id": row["id"], "expected": row["expected"],
+                "id": row["id"], "course": row["course"], "expected": row["expected"],
                 "refused": state["answer"].strip("\"'") == insufficient_context_reply(row["question"]),
                 "scores": list(scored), "passages": len(state["documents"]),
                 "kept": len(state["graded_documents"]),
@@ -98,7 +105,7 @@ def main() -> None:
 
     wanted = [r for r in records if r["expected"] == "answer"]
     unwanted = [r for r in records if r["expected"] != "answer"]
-    print(f"\n{args.grader} top_k={args.top_k}: "
+    print(f"\n{args.grader} {retriever} top_k={args.top_k}: "
           f"refused unanswerable {sum(r['refused'] for r in unwanted)}/{len(unwanted)}, "
           f"answered {sum(not r['refused'] for r in wanted)}/{len(wanted)}, "
           f"gold pages in context {sum(r['gold_in_context'] for r in wanted)}/"

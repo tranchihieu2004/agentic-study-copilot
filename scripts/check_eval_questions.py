@@ -37,13 +37,16 @@ def main() -> None:
     every_page = [text for pages in documents.values() for text in pages]
     rows = [json.loads(ln) for ln in args.questions.read_text(encoding="utf-8").splitlines() if ln]
 
-    problems, quotes, terms = [], 0, 0
+    problems, quotes, terms, scanned = [], 0, 0, 0
     for row in rows:
         if row["status"] != "verified":
             continue
         if row["expected"] == "answer" and not row["gold"]:
             problems.append(f"{row['id']}: no gold page")
         for gold in row["gold"]:
+            if gold.get("ocr"):  # a scanned page has no text layer to compare with
+                scanned += 1
+                continue
             quotes += 1
             pages = documents.get(gold["file"], [])
             if not 0 < gold["page"] <= len(pages):
@@ -61,6 +64,8 @@ def main() -> None:
           f"{dict(Counter(r['category'] for r in rows if r['status'] == 'verified'))}")
     print(f"checked {quotes} gold quotes and {terms} absent terms against "
           f"{len(documents)} PDFs ({len(every_page)} pages)")
+    if scanned:
+        print(f"not checked: {scanned} gold quote(s) marked \"ocr\"")
     for problem in problems:
         print("  FAIL", problem)
     if problems:

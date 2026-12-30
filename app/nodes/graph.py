@@ -135,7 +135,7 @@ def build_graph(
     route: Route = _default_route,
     contextualize: Contextualize = _default_contextualize,
     entity: EntityRetriever | None = None,
-    top_k: int = 5,
+    top_k: int = 4,
     checkpointer: BaseCheckpointSaver | None = None,
 ) -> Any:
     """Compile the workflow. The model loads on the first LLM node, not here.
